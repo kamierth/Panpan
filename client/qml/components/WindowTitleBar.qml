@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import QtQuick.Window
 import "../theme"
 
-// 32px 一体化浅蓝无边框顶栏 —— 已按要求去掉左上角名字右侧的房间名
+// 32px 一体化浅蓝无边框顶栏 —— 左上角仅展示应用标识与名称（已去掉房间名），不宣称已真实连接
 Rectangle {
     id: root
     height: 32
@@ -13,6 +13,10 @@ Rectangle {
     required property Window targetWindow
     required property var backend
     property bool showPreviewControls: true
+
+    signal previewActionSelected(string actionKey)
+    signal requestOpenSettings()
+    signal requestOpenRoles()
 
     MouseArea {
         anchors.fill: parent
@@ -36,7 +40,7 @@ Rectangle {
         anchors.leftMargin: 12
         spacing: 8
 
-        // 圆润天蓝应用图标
+        // 圆润天蓝应用徽标
         Rectangle {
             width: 18
             height: 18
@@ -62,7 +66,7 @@ Rectangle {
 
         Item { Layout.fillWidth: true }
 
-        // 状态预览快捷切换器
+        // 演示状态快速预览菜单（方便检视登录注册、私聊、群聊、群资料与异常模拟态）
         Rectangle {
             id: previewBtn
             visible: root.showPreviewControls
@@ -81,7 +85,7 @@ Rectangle {
                     iconColor: Theme.textSecondary
                 }
                 Text {
-                    text: "状态预览"
+                    text: "演示场景"
                     color: Theme.textSecondary
                     font.family: Theme.fontUI
                     font.pixelSize: 11
@@ -105,7 +109,7 @@ Rectangle {
                 id: previewPopup
                 x: previewBtn.width - width
                 y: previewBtn.height + 4
-                width: 196
+                width: 214
                 padding: 5
                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
@@ -121,13 +125,14 @@ Rectangle {
 
                     Repeater {
                         model: [
-                            { key: "normal",       label: "主聊天 · 正常在线" },
-                            { key: "thinking",     label: "主聊天 · AI 正在回复" },
-                            { key: "empty",        label: "主聊天 · 空聊天室" },
-                            { key: "connecting",   label: "异常态 · 网络连接中" },
-                            { key: "disconnected", label: "异常态 · 连接已断开" },
-                            { key: "error",        label: "异常态 · 错误提示条" },
-                            { key: "login",        label: "切换至 · 账号登录/注册" }
+                            { key: "group_main",   label: "群聊会话 · 架构讨论群" },
+                            { key: "group_info",   label: "群聊会话 · 展开群资料与成员" },
+                            { key: "private_main", label: "私聊会话 · 1对1消息区" },
+                            { key: "lookup_modal", label: "分类查找 · 查号/加群/建群" },
+                            { key: "my_profile",   label: "我的资料 · 个人号码与头像" },
+                            { key: "thinking",     label: "AI 交互 · 正在生成回复" },
+                            { key: "disconnected", label: "异常模拟 · 连接中断提示" },
+                            { key: "login",        label: "账号鉴权 · 登录与注册页" }
                         ]
                         delegate: Rectangle {
                             Layout.fillWidth: true
@@ -152,7 +157,7 @@ Rectangle {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     previewPopup.close();
-                                    root.backend.applyPreviewPreset(modelData.key);
+                                    root.previewActionSelected(modelData.key);
                                 }
                             }
                         }

@@ -16,6 +16,7 @@ Popup {
     y: parent ? Math.round((parent.height - height) / 2) : 0
 
     required property var backend
+    required property var store
 
     Overlay.modal: Rectangle {
         color: Theme.darkMode ? "#88090B0E" : "#55181C24"
@@ -238,7 +239,7 @@ Popup {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
-                        root.backend.clearMessages();
+                        root.store.clearActiveMessages();
                         root.close();
                     }
                 }
@@ -247,3 +248,4 @@ Popup {
         }
     }
 }
+

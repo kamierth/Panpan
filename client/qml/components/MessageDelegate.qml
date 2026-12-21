@@ -9,6 +9,7 @@ Item {
     height: innerLoader.height + topGap
 
     required property int index
+    property string photo: ""
     required property string msgId
     required property string senderName
     required property string senderAvatar
@@ -131,34 +132,20 @@ Item {
             id: chatRow
             visible: !root.isDivider
             width: parent.width
-            height: msgColumn.height
+            height: Math.max(msgColumn.height, root.groupedWithPrev ? 0 : 36)
 
             // 左侧头像（他人或 AI 角色，连续发言后续行隐藏头像但保留对齐轴线）
-            Rectangle {
-                id: leftAvatar
-                visible: !root.isOwn && !root.groupedWithPrev
-                x: 18
-                y: 2
-                width: 30
-                height: 30
-                radius: 5
-                color: root.isAI ? Theme.subtleSurface : (root.senderColor.length > 0 ? root.senderColor : "#4E6E58")
-                border.width: root.isAI ? 1 : 0
-                border.color: Theme.borderHairline
-
-                Text {
-                    anchors.centerIn: parent
-                    text: root.senderAvatar
-                    color: root.isAI ? Theme.accent : "#FFFFFF"
-                    font.family: root.isAI && root.senderAvatar.length > 1 ? Theme.fontMono : Theme.fontUI
-                    font.pixelSize: 12
-                    font.weight: root.isAI ? Font.Bold : Font.Medium
-                }
+            AvatarItem {
+                visible: !root.groupedWithPrev
+                x: root.isOwn ? parent.width - 54 : 18
+                width: 36; height: 36; circle: true
+                source: root.photo
+                fallbackText: root.senderAvatar
+                maskColor: Theme.contentSurface
             }
-
             Column {
                 id: msgColumn
-                x: root.isOwn ? (parent.width - 18 - width) : (18 + 30 + 10)
+                x: root.isOwn ? (parent.width - 65 - width) : 65
                 width: Math.max(headerRow.visible ? headerRow.implicitWidth : 0, cardBox.width)
                 spacing: 3
 
@@ -354,3 +341,4 @@ Item {
         }
     }
 }
+

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 
-// 顶部 34px 非模态状态与错误提示横幅（不阻断历史消息阅读与复制）
+// 顶部 36px 非模态连接异常与错误提示横幅（不声称真实连接，仅在模拟异常态或错误提示时出现）
 Rectangle {
     id: root
     readonly property bool isConnecting: connectionState === "connecting"
@@ -11,10 +11,9 @@ Rectangle {
 
     property string connectionState: "connected"
     property string errorMessage: ""
-    property string endpoint: ""
 
     signal requestReconnect()
-    signal requestLeave()
+    signal requestLogout()
     signal requestDismissError()
 
     visible: isConnecting || isDisconnected || hasError
@@ -50,9 +49,9 @@ Rectangle {
                 if (root.hasError)
                     return root.errorMessage;
                 if (root.isConnecting)
-                    return "正在连接服务端 " + root.endpoint + " …";
+                    return "模拟状态：正在尝试恢复会话通道…";
                 if (root.isDisconnected)
-                    return "与服务端 " + root.endpoint + " 的连接已断开，消息暂不可发送。";
+                    return "模拟状态：当前处于离线断连演示态，发送操作已暂停。";
                 return "";
             }
             color: Theme.textPrimary
@@ -62,7 +61,6 @@ Rectangle {
             textFormat: Text.PlainText
         }
 
-        // Disconnected Actions
         Rectangle {
             visible: root.isDisconnected && !root.hasError
             Layout.preferredHeight: 24
@@ -75,7 +73,7 @@ Rectangle {
             Text {
                 id: reconnLabel
                 anchors.centerIn: parent
-                text: "立即重连"
+                text: "模拟恢复"
                 color: Theme.textPrimary
                 font.family: Theme.fontUI
                 font.pixelSize: 11
@@ -101,7 +99,7 @@ Rectangle {
             Text {
                 id: backLabel
                 anchors.centerIn: parent
-                text: "返回入房页"
+                text: "返回登录页"
                 color: Theme.textSecondary
                 font.family: Theme.fontUI
                 font.pixelSize: 11
@@ -112,11 +110,10 @@ Rectangle {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: root.requestLeave()
+                onClicked: root.requestLogout()
             }
         }
 
-        // Error Dismiss Button
         Rectangle {
             visible: root.hasError
             Layout.preferredWidth: 24

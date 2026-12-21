@@ -1,3 +1,4 @@
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -21,6 +22,8 @@ int main(int argc, char *argv[])
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
     QGuiApplication app(argc, argv);
+    if (app.platformName() == "offscreen")
+        QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
 
     QCoreApplication::setOrganizationName(QStringLiteral("RelayChat"));
     QCoreApplication::setApplicationName(QStringLiteral("RelayChat"));
@@ -81,7 +84,10 @@ int main(int argc, char *argv[])
             {QStringLiteral("empty_room"),            QStringLiteral("07_empty_room.png")},
             {QStringLiteral("dark_chat"),             QStringLiteral("08_dark_theme_chat.png")},
             {QStringLiteral("dark_settings"),         QStringLiteral("09_settings_dialog.png")},
-            {QStringLiteral("mention_popup"),         QStringLiteral("10_mention_popup.png")}
+            {QStringLiteral("mention_popup"),         QStringLiteral("10_mention_popup.png")},
+            {QStringLiteral("profile"),QStringLiteral("11_profile.png")},
+            {QStringLiteral("group_info"),QStringLiteral("12_group.png")},
+            {QStringLiteral("private_chat"),QStringLiteral("13_private.png")}
         };
 
         int step = 0;
@@ -110,3 +116,5 @@ int main(int argc, char *argv[])
 
     return app.exec();
 }
+
+

@@ -33,10 +33,14 @@ qt_add_resources(RelayChat "qml"
 )
 
 # 新版模块化 Fluent & Craft 无边框 UI 资源树
+file(GLOB avatars CONFIGURE_DEPENDS "qml/assets/avatars/*.png")
 qt_add_resources(RelayChat "fluent_ui"
     PREFIX "/ui"
     BASE "qml"
     FILES
+        ${avatars}
+        qml/components/AvatarItem.qml
+        qml/components/LocalMockStore.qml
         qml/Main.qml
         qml/theme/qmldir
         qml/theme/Theme.qml
@@ -77,3 +81,4 @@ if(RELAY_QA)
     qt_add_resources(RelayProbe "probe" PREFIX "/" FILES Main.qml RoleEditor.qml)
     target_link_libraries(RelayProbe PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::WebSockets)
 endif()
+

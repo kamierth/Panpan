@@ -1,11 +1,11 @@
 pragma Singleton
 import QtQuick
 
-// 明亮浅蓝 Telegram 现代桌面设计令牌 —— 清爽通透浅蓝主调 + 柔和圆角体系 + Telegram 夜间深蓝支持
+// 浅蓝白明亮桌面主题设计令牌 —— 清透柔和圆角、克制边框与细节、无渐变大卡片，兼顾深色模式
 QtObject {
     id: theme
 
-    // 用户偏好
+    // 用户界面偏好
     property bool darkMode: false
     property bool compactDensity: false
     property bool ctrlEnterToSend: false
@@ -22,62 +22,62 @@ QtObject {
     readonly property int textLg: 16
     readonly property int textXl: 19
 
-    // 柔和圆角规范（告别尖锐棱角，圆润且克制耐看）
+    // 柔和圆角规范
     readonly property int radiusXs: 6
-    readonly property int radiusSm: 9
-    readonly property int radiusMd: 12
+    readonly property int radiusSm: 8
+    readonly property int radiusMd: 11
     readonly property int radiusLg: 14
-    readonly property int radiusPill: 18
+    readonly property int radiusPill: 17
     readonly property int radiusGroupedInner: 5
 
-    // 间距规范
-    readonly property int msgGroupGap: compactDensity ? 3 : 4
-    readonly property int msgClusterGap: compactDensity ? 9 : 13
+    // 消息垂直节奏
+    readonly property int msgGroupGap: compactDensity ? 4 : 6
+    readonly property int msgClusterGap: compactDensity ? 10 : 14
 
-    // 明亮浅蓝主视觉色彩体系（浅色：清透天蓝底 + 纯白卡片；深色：Telegram 经典深海夜蓝）
-    readonly property color windowBase:     darkMode ? "#131C26" : "#DFEFFC"
-    readonly property color windowBorder:   darkMode ? "#253445" : "#BFE0F7"
+    // 浅蓝白主视觉色彩体系（浅色：清透浅蓝窗底 + 纯白侧栏/卡片 + 柔和淡蓝画布）
+    readonly property color windowBase:     darkMode ? "#131C26" : "#E8F2FC"
+    readonly property color windowBorder:   darkMode ? "#253445" : "#C4DCF0"
 
     readonly property color sidebarSurface: darkMode ? "#17212B" : "#FFFFFF"
-    readonly property color contentSurface: darkMode ? "#0E1621" : "#EDF6FD"
+    readonly property color contentSurface: darkMode ? "#0E1621" : "#F2F7FC"
     readonly property color headerSurface:  darkMode ? "#17212B" : "#FFFFFF"
     readonly property color cardSurface:    darkMode ? "#1C2733" : "#FFFFFF"
-    readonly property color subtleSurface:  darkMode ? "#242F3D" : "#F0F6FC"
-    readonly property color hoverSurface:   darkMode ? "#202B36" : "#E6F2FC"
-    readonly property color activeSurface:  darkMode ? "#2B5278" : "#D6EBFA"
-    readonly property color segmentedTrack: darkMode ? "#101820" : "#E2EEF9"
+    readonly property color subtleSurface:  darkMode ? "#222E3C" : "#EEF5FC"
+    readonly property color hoverSurface:   darkMode ? "#202B36" : "#E4F0FB"
+    readonly property color activeSurface:  darkMode ? "#2B5278" : "#D6EAFA"
+    readonly property color segmentedTrack: darkMode ? "#101820" : "#E3EFFA"
 
-    // Telegram 左栏激活会话高亮蓝（对应参考截图清透天青蓝）
-    readonly property color activeRoomBg:   darkMode ? "#2B5278" : "#3A94CE"
-    readonly property color activeRoomSub:  darkMode ? "#B8D4EE" : "#E4F4FF"
+    // 左栏激活会话色（参考 Telegram Desktop 明亮浅蓝选中态）
+    readonly property color activeRoomBg:   darkMode ? "#2B5278" : "#3390EC"
+    readonly property color activeRoomSub:  darkMode ? "#B8D4EE" : "#E6F4FF"
 
-    readonly property color codeSurface:    darkMode ? "#131D27" : "#F4F9FD"
+    readonly property color codeSurface:    darkMode ? "#131D27" : "#F5F9FD"
     readonly property color codeHeader:     darkMode ? "#192532" : "#E8F2FA"
 
-    readonly property color borderHairline: darkMode ? "#233040" : "#D6E6F4"
-    readonly property color borderSubtle:   darkMode ? "#1D2836" : "#E4F0FA"
-    readonly property color borderControl:  darkMode ? "#2E3F52" : "#BFD8EE"
+    readonly property color borderHairline: darkMode ? "#233040" : "#D7E6F4"
+    readonly property color borderSubtle:   darkMode ? "#1D2836" : "#E5EFF9"
+    readonly property color borderControl:  darkMode ? "#2E3F52" : "#BDD7EE"
 
-    // 消息气泡色彩（他人纯白柔和卡片 + 己方清爽浅天蓝气泡）
+    // 左右消息气泡色（他人纯白柔和卡片 + 己方清透浅蓝气泡）
     readonly property color otherBubbleBg:     darkMode ? "#182533" : "#FFFFFF"
-    readonly property color otherBubbleBorder: darkMode ? "#233447" : "#DAEAFA"
-    readonly property color selfBubbleBg:      darkMode ? "#2B5278" : "#D4ECFF"
-    readonly property color selfBubbleBorder:  darkMode ? "#376591" : "#B8DDFB"
+    readonly property color otherBubbleBorder: darkMode ? "#233447" : "#DCEAF7"
+    readonly property color selfBubbleBg:      darkMode ? "#2B5278" : "#D5ECFF"
+    readonly property color selfBubbleBorder:  darkMode ? "#376591" : "#B8DCFA"
     readonly property color aiCardBg:          darkMode ? "#192736" : "#FFFFFF"
-    readonly property color aiCardBorder:      darkMode ? "#29425C" : "#C4E0F9"
+    readonly property color aiCardBorder:      darkMode ? "#29425C" : "#C2DFF8"
 
     // 文字颜色层级
-    readonly property color textPrimary:    darkMode ? "#F0F4F8" : "#16222F"
+    readonly property color textPrimary:    darkMode ? "#F0F4F8" : "#172330"
     readonly property color textSecondary:  darkMode ? "#93A5B8" : "#566B7F"
-    readonly property color textMuted:      darkMode ? "#6A7E94" : "#879BB0"
+    readonly property color textMuted:      darkMode ? "#6A7E94" : "#869AB0"
     readonly property color textSelection:  darkMode ? "#325F8C" : "#B8DEFD"
 
-    // 主强调色 —— 明快清爽天蓝
-    readonly property color accent:         darkMode ? "#5EB5F7" : "#3290EC"
-    readonly property color accentHover:    darkMode ? "#75C1FA" : "#2481DC"
-    readonly property color accentPressed:  darkMode ? "#48A6EE" : "#1A72C7"
-    readonly property color accentSoftBg:   darkMode ? "#1B334B" : "#E3F2FD"
-    readonly property color accentSoftBdr:  darkMode ? "#2C5278" : "#B8DEFC"
+    // 主强调色 —— 清爽天蓝
+    readonly property color accent:         darkMode ? "#5EB5F7" : "#2F8CEB"
+    readonly property color accentHover:    darkMode ? "#75C1FA" : "#237FDE"
+    readonly property color accentPressed:  darkMode ? "#48A6EE" : "#1A70C9"
+    readonly property color accentSoftBg:   darkMode ? "#1B334B" : "#E4F2FE"
+    readonly property color accentSoftBdr:  darkMode ? "#2C5278" : "#B9DDFC"
     readonly property color accentText:     "#FFFFFF"
 
     readonly property color statusOnline:   darkMode ? "#34D399" : "#22C55E"
@@ -88,22 +88,46 @@ QtObject {
     readonly property color statusDangerBg: darkMode ? "#2D171C" : "#FFF1F2"
     readonly property color statusDangerBdr:darkMode ? "#5C2530" : "#FECDD3"
 
-    // 内置 CC0 默认头像列表（供用户注册/资料编辑与角色选择使用）
+    // 角色与群组柔和低饱和色板
+    readonly property var rolePalette: [
+        "#2F8CEB",
+        "#38A3A5",
+        "#5C7CFA",
+        "#4D9078",
+        "#7965C1",
+        "#D97959"
+    ]
+
+    // 优先使用已有内置头像资源（兼容 qrc:/ui 与本地文件直接加载）
     readonly property var defaultUserAvatars: [
-        "qrc:/ui/assets/avatars/user_01.png",
-        "qrc:/ui/assets/avatars/user_02.png",
-        "qrc:/ui/assets/avatars/user_03.png",
-        "qrc:/ui/assets/avatars/user_04.png",
-        "qrc:/ui/assets/avatars/user_05.png",
-        "qrc:/ui/assets/avatars/user_06.png"
+        Qt.resolvedUrl("../assets/avatars/user_01.png"),
+        Qt.resolvedUrl("../assets/avatars/user_02.png"),
+        Qt.resolvedUrl("../assets/avatars/user_03.png"),
+        Qt.resolvedUrl("../assets/avatars/user_04.png"),
+        Qt.resolvedUrl("../assets/avatars/user_05.png"),
+        Qt.resolvedUrl("../assets/avatars/user_06.png")
     ]
 
     readonly property var defaultAiAvatars: [
-        "qrc:/ui/assets/avatars/ai_01.png",
-        "qrc:/ui/assets/avatars/ai_02.png",
-        "qrc:/ui/assets/avatars/ai_03.png",
-        "qrc:/ui/assets/avatars/ai_04.png",
-        "qrc:/ui/assets/avatars/user_03.png",
-        "qrc:/ui/assets/avatars/user_06.png"
+        Qt.resolvedUrl("../assets/avatars/ai_01.png"),
+        Qt.resolvedUrl("../assets/avatars/ai_02.png"),
+        Qt.resolvedUrl("../assets/avatars/ai_03.png"),
+        Qt.resolvedUrl("../assets/avatars/ai_04.png")
     ]
+
+    function aiAvatarForRole(roleId) {
+        if (roleId === "role_cr")
+            return defaultAiAvatars[0];
+        if (roleId === "role_examiner")
+            return defaultAiAvatars[1];
+        if (roleId === "role_trans")
+            return defaultAiAvatars[2];
+        if (roleId === "role_arch")
+            return defaultAiAvatars[3];
+        var sum = 0;
+        var s = String(roleId || "");
+        for (var i = 0; i < s.length; ++i)
+            sum += s.charCodeAt(i);
+        return defaultAiAvatars[sum % defaultAiAvatars.length];
+    }
 }

@@ -17,15 +17,19 @@ ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
 
-    property bool showPreviewTools: true
+    property bool showPreviewTools: false
+    LocalMockStore { id: localData; backend: mockBackend }
 
     // 供自动化自我视觉审查调用的场景切换钩子
     function setReviewState(stateKey) {
-        roleDialog.close();
+        roleDialog.close(); workspaceView.panel = ""; workspaceView.resetPreview()
         settingsDialog.close();
-        Theme.darkMode = false;
+        Theme.darkMode = false; localData.authenticated = stateKey !== "join_view";
 
-        if (stateKey === "chat_main") {
+        if (stateKey === "profile") { workspaceView.editProfile() }
+        else if (stateKey === "group_info") { workspaceView.panel="info" }
+        else if (stateKey === "private_chat") { localData.selectSession("dm_100002") }
+        else if (stateKey === "chat_main") {
             mockBackend.applyPreviewPreset("normal");
             workspaceView.openLeftTab("users");
         } else if (stateKey === "join_view") {
@@ -102,7 +106,7 @@ ApplicationWindow {
             JoinView {
                 id: joinView
                 anchors.fill: parent
-                visible: !mockBackend.inRoom
+                store: localData; visible: !localData.authenticated
                 backend: mockBackend
                 onOpenRolesRequested: roleDialog.openForRole("")
                 onOpenSettingsRequested: settingsDialog.open()
@@ -111,7 +115,7 @@ ApplicationWindow {
             ChatWorkspaceView {
                 id: workspaceView
                 anchors.fill: parent
-                visible: mockBackend.inRoom
+                store: localData; visible: localData.authenticated
                 backend: mockBackend
                 onOpenRoleManagerRequested: function(roleId) {
                     roleDialog.openForRole(roleId);
@@ -133,6 +137,7 @@ ApplicationWindow {
 
     SettingsDialog {
         id: settingsDialog
+        store: localData
         parent: Overlay.overlay
         backend: mockBackend
     }
@@ -203,3 +208,6 @@ ApplicationWindow {
         }
     }
 }
+
+
+

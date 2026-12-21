@@ -17,6 +17,21 @@ Rectangle {
     // 当前选中的 @角色 对象（为空代表普通聊天）
     property var activeRole: null
     property int mentionStartPos: -1
+    property string sessionKey: ""
+    property string previousKey: ""
+    property var drafts: ({})
+    onSessionKeyChanged: Qt.callLater(swapDraft)
+    function dismissPicker() { mentionPopup.close(); mentionStartPos=-1 }
+    function swapDraft() {
+        if (previousKey === sessionKey) return
+        if (previousKey) drafts[previousKey] = messageInput.text
+        previousKey = sessionKey
+        activeRole = null
+        mentionStartPos = -1
+        mentionPopup.close()
+        messageInput.text = drafts[sessionKey] || ""
+        messageInput.cursorPosition = messageInput.length
+    }
 
     signal sendMessageRequested(string text, string roleId)
     signal manageRolesRequested()
@@ -80,7 +95,7 @@ Rectangle {
         if (!root.connected)
             return;
         var trimmed = messageInput.text.trim();
-        if (trimmed.length === 0)
+        if (trimmed.length === 0 || trimmed.length > 2000)
             return;
         var roleId = root.activeRole ? String(root.activeRole.id) : "";
         root.sendMessageRequested(trimmed, roleId);
@@ -119,8 +134,8 @@ Rectangle {
         anchors.rightMargin: 14
         anchors.topMargin: 10
         implicitHeight: frameCol.implicitHeight + 16
-        radius: 5
-        color: messageInput.activeFocus ? Theme.cardSurface : Theme.subtleSurface
+        radius: 14
+        color: Theme.cardSurface
         border.width: 1
         border.color: messageInput.activeFocus ? Theme.borderControl : Theme.borderHairline
         clip: true
@@ -129,7 +144,7 @@ Rectangle {
         Rectangle {
             anchors.bottom: parent.bottom
             width: parent.width
-            height: (messageInput.activeFocus || root.activeRole !== null) ? 2 : 1
+            height: 0
             color: (messageInput.activeFocus || root.activeRole !== null) ? Theme.accent : Theme.borderControl
         }
 
@@ -148,7 +163,7 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 6
 
-                // @ 调用角色按钮
+                // @ AI 角色按钮
                 Rectangle {
                     Layout.preferredHeight: 23
                     Layout.preferredWidth: atBtnRow.implicitWidth + 12
@@ -161,7 +176,7 @@ Rectangle {
                         spacing: 4
                         LucideIcon { width: 13; height: 13; name: "at"; iconColor: root.activeRole ? Theme.accent : Theme.textSecondary }
                         Text {
-                            text: "调用角色"
+                            text: "AI 角色"
                             color: Theme.textSecondary
                             font.family: Theme.fontUI
                             font.pixelSize: 11
@@ -336,8 +351,8 @@ Rectangle {
                         placeholderText: !root.connected
                                          ? "连接已断开，重连后可继续发送消息…"
                                          : (root.activeRole
-                                            ? ("向 @" + root.activeRole.name + " 提问（房间内全员可见）…")
-                                            : "输入消息，键入 @ 可随时调用本地 AI 角色…")
+                                            ? ("向 @" + root.activeRole.name + " 提问…")
+                                            : "输入消息，按 @ 选择 AI 角色")
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         selectionColor: Theme.textSelection
@@ -482,3 +497,5 @@ Rectangle {
         }
     }
 }
+
+
