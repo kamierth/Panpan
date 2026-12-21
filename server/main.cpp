@@ -151,6 +151,7 @@ Json::Value welcomeJson(const std::string& room, const std::string& name,
                         const std::deque<Json::Value>& history) {
     Json::Value v;
     v["type"] = "welcome";
+    v["ts"] = static_cast<Json::Int64>(nowMs());
     v["room"] = room;
     v["name"] = name;
     v["aiReady"] = aiReady;
@@ -309,6 +310,12 @@ public:
             return;
         }
 
+        for (const char* key : {"type", "room", "name", "text", "role", "prompt"}) {
+            if (root.isMember(key) && !root[key].isString()) {
+                sendTo(wsConnPtr, errorJson("字段必须为字符串"));
+                return;
+            }
+        }
         const std::string t = root.get("type", "").asString();
         if (t == "join")
             handleJoin(wsConnPtr, root);
@@ -320,9 +327,12 @@ public:
             sendTo(wsConnPtr, errorJson("未知消息类型"));
     }
 
-    void handleNewConnection(const drogon::HttpRequestPtr&,
-                             const drogon::WebSocketConnectionPtr&) override {
-        // 连接建立后等待首帧 join，暂无动作。
+    void handleNewConnection(const drogon::HttpRequestPtr& req,
+                             const drogon::WebSocketConnectionPtr& conn) override {
+        const auto& origin = req->getHeader("origin");
+        if (!origin.empty() && origin != "http://127.0.0.1:8090" &&
+            origin != "http://localhost:8090")
+            conn->forceClose();
     }
 
     void handleConnectionClosed(const drogon::WebSocketConnectionPtr& wsConnPtr) override {
@@ -339,7 +349,7 @@ public:
 private:
     static std::shared_ptr<ConnState> stateOf(
         const drogon::WebSocketConnectionPtr& c) {
-        return std::static_pointer_cast<ConnState>(c->getContext());
+        return c->getContext<ConnState>();
     }
 
     void sendTo(const drogon::WebSocketConnectionPtr& c, const Json::Value& v) {

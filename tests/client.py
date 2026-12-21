@@ -128,9 +128,12 @@ class RelayClient:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            msg = await self.recv(timeout=remaining)
-            if msg is None:
+            try:
+                msg = await self.recv(timeout=remaining)
+            except asyncio.TimeoutError:
                 return None
+            if msg is None:
+                raise ConnectionError("connection closed before predicate timeout")
             if predicate(msg):
                 return msg
 

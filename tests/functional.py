@@ -114,17 +114,16 @@ async def test_history(url):
         await c.connect()
         for t in msgs:
             await c.send_json({"type": "say", "text": t})
-        await asyncio.sleep(0.5)  # 等待服务端处理完，保证历史可读
-    finally:
-        await c.close()
-    d = RelayClient(room, "dave", url)
-    try:
+        check(await c.wait_until(lambda m: m.get("text") == msgs[-1]), "未收到最后一条消息")
+        d = RelayClient(room, "dave", url)
         await d.connect()
         hist = [m for m in d.welcome.get("history", []) if m.get("type") == "message"]
         texts = [m.get("text") for m in hist]
         check(texts == msgs, f"history 应按序包含 {msgs}，实际 {texts}")
     finally:
-        await d.close()
+        await c.close()
+        if "d" in locals():
+            await d.close()
 
 
 async def test_history_cap(url):
@@ -135,18 +134,17 @@ async def test_history_cap(url):
         await c.connect()
         for i in range(n):
             await c.send_json({"type": "say", "text": f"m{i}"})
-        await asyncio.sleep(0.5)
-    finally:
-        await c.close()
-    d = RelayClient(room, "dave", url)
-    try:
+        check(await c.wait_until(lambda m: m.get("text") == f"m{n-1}"), "未收到最后一条消息")
+        d = RelayClient(room, "dave", url)
         await d.connect()
         hist = [m for m in d.welcome.get("history", []) if m.get("type") == "message"]
         check(len(hist) == HISTORY_LIMIT, f"history 上限 {HISTORY_LIMIT}，实际 {len(hist)}")
         check(hist[0]["text"] == f"m{n - HISTORY_LIMIT}", "history 应丢弃最旧消息")
         check(hist[-1]["text"] == f"m{n - 1}", "history 应保留最新消息")
     finally:
-        await d.close()
+        await c.close()
+        if "d" in locals():
+            await d.close()
 
 
 async def test_error_invalid_join(url):

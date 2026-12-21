@@ -50,7 +50,7 @@ with sync_playwright() as pw:
         b.locator("#messageList").get_by_text("验证成功").first.wait_for(timeout=75000)
         a.click("#modeChat")
         print("PASS real AI and concurrent human chat")
-    b.evaluate("""() => {
+    b.evaluate(r"""() => {
       window.times = {};
       new MutationObserver(rs => {
         for(const r of rs) for(const n of r.addedNodes) {
