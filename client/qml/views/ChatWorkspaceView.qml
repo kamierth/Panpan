@@ -156,8 +156,6 @@ Rectangle {
                         segments:modelData.segments;isOwn:modelData.isOwn
                         groupedWithPrev:modelData.groupedWithPrev;groupedWithNext:modelData.groupedWithNext
                         onCopyRequested:txt=>backend.copyToClipboard(txt)
-                        onQuoteRequested:(sender,txt)=>composer.insertQuote(sender,txt)
-                        onAskAiRequested:txt=>composer.insertAiFollowup(txt)
                         onContextMenuRequested:(x,y,raw,selection,author)=>{
                             root.selectedText=selection||raw;root.selectedAuthor=author;actions.popup()
                         }

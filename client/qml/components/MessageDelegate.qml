@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../theme"
 
-// 高性能消息行委托 —— 支持时间分隔、系统通知、他人/自己/AI 消息、连续发言 6px/2px 咬合圆角、代码块、自由拖选文本、悬停快捷栏与右键菜单
+// 消息行支持拖选文本，右键打开操作菜单。
 Item {
     id: root
     width: ListView.view ? ListView.view.width : 640
@@ -24,8 +24,6 @@ Item {
     required property bool groupedWithNext
 
     signal copyRequested(string text)
-    signal quoteRequested(string sender, string text)
-    signal askAiRequested(string text)
     signal contextMenuRequested(real sceneX, real sceneY, string raw, string selected, string sender)
 
     readonly property bool isDivider: msgKind === "time" || msgKind === "system"
@@ -33,7 +31,6 @@ Item {
     readonly property int topGap: index === 0 ? 4 : (groupedWithPrev ? Theme.msgGroupGap : Theme.msgClusterGap)
 
     property string currentSelection: ""
-    property bool flashCopied: false
 
     readonly property bool hasCodeSegment: {
         var list = root.segments ? root.segments : [];
@@ -62,18 +59,6 @@ Item {
     readonly property int resolvedBubbleWidth: isMultiLineOrCode
                                                ? maxBubbleWidth
                                                : Math.max(44, Math.min(maxBubbleWidth, Math.ceil(singleLineMetrics.advanceWidth) + 28))
-
-    Timer {
-        id: copyFlashTimer
-        interval: 1200
-        repeat: false
-        onTriggered: root.flashCopied = false
-    }
-
-    // HoverHandler passively tracks mouse hover WITHOUT blocking TextEdit mouse drag selection!
-    HoverHandler {
-        id: rowHover
-    }
 
     // Right-click handler that doesn't interfere with left-click drag text selection
     TapHandler {
@@ -226,84 +211,6 @@ Item {
                                 Layout.fillWidth: true
                                 property var segData: modelData
                                 sourceComponent: segData.type === "code" ? codeComp : textComp
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 悬停浮现的桌面快捷操作工具组
-            Rectangle {
-                id: hoverBar
-                visible: rowHover.hovered
-                z: 10
-                x: root.isOwn
-                   ? Math.max(12, msgColumn.x + cardBox.x - width - 6)
-                   : Math.min(chatRow.width - width - 12, msgColumn.x + cardBox.width - width)
-                y: headerRow.visible ? 0 : -12
-                width: actionRow.implicitWidth + 8
-                height: 24
-                radius: Theme.radiusSm
-                color: Theme.cardSurface
-                border.width: 1
-                border.color: Theme.borderHairline
-
-                RowLayout {
-                    id: actionRow
-                    anchors.centerIn: parent
-                    spacing: 2
-
-                    // 复制
-                    Rectangle {
-                        Layout.preferredWidth: 22; Layout.preferredHeight: 20; radius: 3
-                        color: cpHover.hovered ? Theme.hoverSurface : "transparent"
-                        LucideIcon {
-                            anchors.centerIn: parent; width: 12; height: 12
-                            name: root.flashCopied ? "check" : "copy"
-                            iconColor: root.flashCopied ? Theme.statusOnline : Theme.textSecondary
-                        }
-                        MouseArea {
-                            id: cpHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                root.copyRequested(root.currentSelection.length > 0 ? root.currentSelection : root.rawText);
-                                root.flashCopied = true;
-                                copyFlashTimer.restart();
-                            }
-                        }
-                    }
-
-                    // 引用回复
-                    Rectangle {
-                        Layout.preferredWidth: 22; Layout.preferredHeight: 20; radius: 3
-                        color: qtHover.hovered ? Theme.hoverSurface : "transparent"
-                        LucideIcon { anchors.centerIn: parent; width: 12; height: 12; name: "reply"; iconColor: Theme.textSecondary }
-                        MouseArea {
-                            id: qtHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: root.quoteRequested(root.senderName, root.rawText)
-                        }
-                    }
-
-                    // 以此向 @AI 追问
-                    Rectangle {
-                        Layout.preferredWidth: 22; Layout.preferredHeight: 20; radius: 3
-                        color: aiHover.hovered ? Theme.hoverSurface : "transparent"
-                        LucideIcon { anchors.centerIn: parent; width: 12; height: 12; name: "at"; iconColor: Theme.accent }
-                        MouseArea {
-                            id: aiHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: root.askAiRequested(root.rawText)
-                        }
-                    }
-
-                    // 更多（呼出右键上下文菜单）
-                    Rectangle {
-                        Layout.preferredWidth: 22; Layout.preferredHeight: 20; radius: 3
-                        color: mrHover.hovered ? Theme.hoverSurface : "transparent"
-                        LucideIcon { anchors.centerIn: parent; width: 12; height: 12; name: "more"; iconColor: Theme.textSecondary }
-                        MouseArea {
-                            id: mrHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                var pt = hoverBar.mapToItem(null, 0, hoverBar.height + 2);
-                                root.contextMenuRequested(pt.x, pt.y, root.rawText, root.currentSelection, root.senderName);
                             }
                         }
                     }
