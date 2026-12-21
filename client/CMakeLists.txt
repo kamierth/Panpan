@@ -6,7 +6,7 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 WebSockets)
+find_package(Qt6 REQUIRED COMPONENTS Gui Quick QuickControls2 WebSockets)
 
 qt_standard_project_setup()
 
@@ -16,8 +16,15 @@ qt_add_executable(RelayChat WIN32
     chatclient.cpp
     messagemodel.h
     messagemodel.cpp
+    window/framelesshelper.h
+    window/framelesshelper.cpp
+    mock/previewmessagemodel.h
+    mock/previewmessagemodel.cpp
+    mock/mockchatbackend.h
+    mock/mockchatbackend.cpp
 )
 
+# 保留原有 QML 资源以便随时对照或兼容旧探针，不删除原有业务文件
 qt_add_resources(RelayChat "qml"
     PREFIX "/"
     FILES
@@ -25,11 +32,39 @@ qt_add_resources(RelayChat "qml"
         RoleEditor.qml
 )
 
+# 新版模块化 Fluent & Craft 无边框 UI 资源树
+qt_add_resources(RelayChat "fluent_ui"
+    PREFIX "/ui"
+    BASE "qml"
+    FILES
+        qml/Main.qml
+        qml/theme/qmldir
+        qml/theme/Theme.qml
+        qml/components/LucideIcon.qml
+        qml/components/WindowTitleBar.qml
+        qml/components/ConnectionBanner.qml
+        qml/components/DesktopContextMenu.qml
+        qml/components/CodeBlockItem.qml
+        qml/components/RoleMentionPopup.qml
+        qml/components/MessageDelegate.qml
+        qml/components/ComposerBar.qml
+        qml/views/JoinView.qml
+        qml/views/LeftSidebarPane.qml
+        qml/views/ChatWorkspaceView.qml
+        qml/views/RoleManagerDialog.qml
+        qml/views/SettingsDialog.qml
+)
+
 target_link_libraries(RelayChat PRIVATE
+    Qt6::Gui
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::WebSockets
 )
+
+if(WIN32)
+    target_link_libraries(RelayChat PRIVATE dwmapi)
+endif()
 
 set_target_properties(RelayChat PROPERTIES
     WIN32_EXECUTABLE TRUE
