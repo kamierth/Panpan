@@ -37,10 +37,12 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: root.effectiveRadius
-        color: root.hasImage ? "transparent" : root.fallbackColor
+        readonly property bool logo: /\/(deepseek|gemini|openai)\.png$/.test(root.source)
+        color: logo ? "white" : root.hasImage ? "transparent" : root.fallbackColor
 
         Image {
             id: avatarImg
+            anchors.margins:parent.logo?Math.round(parent.width*0.13):0
             anchors.fill: parent
             visible: root.source.length > 0
             source: root.source

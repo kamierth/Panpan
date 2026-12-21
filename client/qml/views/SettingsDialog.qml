@@ -4,257 +4,106 @@ import QtQuick.Layouts
 import "../theme"
 import "../components"
 
-// 桌面客户端偏好设置面板 —— 外观主题（浅色/深色）、消息密度、发送快捷键、@AI 单次自动恢复与会话操作
 Popup {
     id: root
+    required property var store
+    required property var backend
+    signal configureAI()
+    property int section: 0
     modal: true
     focus: true
-    padding: 20
-    closePolicy: Popup.CloseOnEscape
-    width: 484
-    x: parent ? Math.round((parent.width - width) / 2) : 0
-    y: parent ? Math.round((parent.height - height) / 2) : 0
+    anchors.centerIn: parent
+    width: Math.min(600,parent.width-24)
+    height: 338
+    padding: 0
+    Overlay.modal: Rectangle { color:"#550D233A" }
+    background: Rectangle { radius:16;color:Theme.cardSurface;border.color:Theme.borderHairline }
 
-    required property var backend
-    required property var store
-    signal configureAI()
-
-    Overlay.modal: Rectangle {
-        color: Theme.darkMode ? "#88090B0E" : "#55181C24"
+    component Caption: Text {
+        font.family:Theme.fontUI
+        font.pixelSize:14
+        color:Theme.textPrimary
+        verticalAlignment:Text.AlignVCenter
     }
-
-    background: Rectangle {
-        radius: 7
-        color: Theme.cardSurface
-        border.width: 1
-        border.color: Theme.borderHairline
+    component Option: RowLayout {
+        id:opt
+        required property string title
+        required property var choices
+        required property bool second
+        signal choose(bool value)
+        Layout.fillWidth:true
+        Layout.preferredHeight:52
+        Caption {text:opt.title;Layout.fillWidth:true}
+        Rectangle {
+            implicitWidth:182;implicitHeight:35;radius:10;color:Theme.subtleSurface
+            RowLayout {
+                anchors.fill:parent;anchors.margins:3;spacing:2
+                Repeater {
+                    model:opt.choices
+                    Button {
+                        Layout.fillWidth:true;Layout.fillHeight:true;Layout.preferredWidth:1
+                        readonly property bool selected:index===Number(opt.second)
+                        background:Rectangle {radius:8;color:parent.selected?Theme.cardSurface:parent.hovered?Theme.hoverSurface:"transparent"}
+                        contentItem:Caption {text:modelData;font.pixelSize:13;color:parent.selected?Theme.accent:Theme.textSecondary;horizontalAlignment:Text.AlignHCenter}
+                        onClicked:opt.choose(index===1)
+                    }
+                }
+            }
+        }
     }
-
-    contentItem: Item {
-        implicitWidth: root.width - root.leftPadding - root.rightPadding
-        implicitHeight: contentCol.implicitHeight
-
+    contentItem:RowLayout {
+        spacing:0
         ColumnLayout {
-            id: contentCol
-            width: parent.width
-            spacing: 14
-
-        // Header
-        RowLayout {
-            Layout.fillWidth: true
-            Text {
-                text: "偏好设置"
-                color: Theme.textPrimary
-                font.family: Theme.fontUI
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
-            }
-            Item { Layout.fillWidth: true }
-            Rectangle {
-                width: 28; height: 28; radius: Theme.radiusSm
-                color: clsHover.hovered ? Theme.hoverSurface : "transparent"
-                LucideIcon { anchors.centerIn: parent; width: 13; height: 13; name: "close"; iconColor: Theme.textSecondary }
-                MouseArea {
-                    id: clsHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: root.close()
-                }
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
-
-        // 1. 外观主题（浅色默认 / 深色模式）
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text { text: "外观主题"; color: Theme.textPrimary; font.family: Theme.fontUI; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: "浅色主题优先调校，支持深色低眩光夜间模式"; color: Theme.textMuted; font.family: Theme.fontUI; font.pixelSize: 11 }
-            }
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-                Layout.preferredWidth: 156
-                Layout.preferredHeight: 28
-                radius: 5
-                color: Theme.segmentedTrack
-
-                RowLayout {
-                    anchors.fill: parent; anchors.margins: 2; spacing: 2
-                    Rectangle {
-                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 3
-                        color: !Theme.darkMode ? Theme.cardSurface : "transparent"
-                        Text { anchors.centerIn: parent; text: "浅色"; color: !Theme.darkMode ? Theme.textPrimary : Theme.textSecondary; font.family: Theme.fontUI; font.pixelSize: 12 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Theme.darkMode = false }
+            Layout.preferredWidth:146;Layout.fillHeight:true;Layout.margins:14;spacing:6
+            Caption {text:"设置";font.pixelSize:19;font.bold:true;Layout.leftMargin:12;Layout.preferredHeight:48}
+            Repeater {
+                model:["页面设置","AI 设置","快捷键设置"]
+                Button {
+                    Layout.fillWidth:true;implicitHeight:43
+                    background:Rectangle {radius:10;color:root.section===index?Theme.activeSurface:parent.hovered?Theme.hoverSurface:"transparent"}
+                    contentItem:RowLayout {
+                        spacing:10
+                        LucideIcon {Layout.leftMargin:6;name:["panelLeft","at","sliders"][index];iconColor:root.section===index?Theme.accent:Theme.textSecondary}
+                        Caption {text:modelData;color:root.section===index?Theme.accent:Theme.textPrimary;Layout.fillWidth:true}
                     }
-                    Rectangle {
-                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 3
-                        color: Theme.darkMode ? Theme.cardSurface : "transparent"
-                        Text { anchors.centerIn: parent; text: "深色"; color: Theme.darkMode ? Theme.textPrimary : Theme.textSecondary; font.family: Theme.fontUI; font.pixelSize: 12 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Theme.darkMode = true }
-                    }
+                    onClicked:root.section=index
                 }
             }
+            Item {Layout.fillHeight:true}
         }
-
-        Button {
-            visible:!demoMode && root.store.authenticated
-            Layout.fillWidth:true
-            text:"AI 调用接口设置    ›"
-            contentItem:Label {text:parent.text;color:Theme.accent;verticalAlignment:Text.AlignVCenter;leftPadding:12}
-            background:Rectangle {radius:8;color:Theme.subtleSurface}
-            onClicked:{root.close();root.configureAI()}
-        }
-        // 2. 消息流紧凑度
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text { text: "消息排版密度"; color: Theme.textPrimary; font.family: Theme.fontUI; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: "调整不同发言簇之间的垂直呼吸间距"; color: Theme.textMuted; font.family: Theme.fontUI; font.pixelSize: 11 }
-            }
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-                Layout.preferredWidth: 156
-                Layout.preferredHeight: 28
-                radius: 5
-                color: Theme.segmentedTrack
-
-                RowLayout {
-                    anchors.fill: parent; anchors.margins: 2; spacing: 2
-                    Rectangle {
-                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 3
-                        color: !Theme.compactDensity ? Theme.cardSurface : "transparent"
-                        Text { anchors.centerIn: parent; text: "标准"; color: !Theme.compactDensity ? Theme.textPrimary : Theme.textSecondary; font.family: Theme.fontUI; font.pixelSize: 12 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Theme.compactDensity = false }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 3
-                        color: Theme.compactDensity ? Theme.cardSurface : "transparent"
-                        Text { anchors.centerIn: parent; text: "紧凑"; color: Theme.compactDensity ? Theme.textPrimary : Theme.textSecondary; font.family: Theme.fontUI; font.pixelSize: 12 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Theme.compactDensity = true }
-                    }
+        Rectangle {Layout.fillHeight:true;implicitWidth:1;color:Theme.borderHairline}
+        ColumnLayout {
+            Layout.fillWidth:true;Layout.fillHeight:true;Layout.margins:24;spacing:8
+            RowLayout {
+                Caption {text:["页面设置","AI 设置","快捷键设置"][root.section];font.bold:true;font.pixelSize:17;Layout.fillWidth:true}
+                ToolButton {
+                    implicitWidth:30;implicitHeight:30
+                    background:Rectangle {radius:8;color:parent.hovered?Theme.hoverSurface:"transparent"}
+                    contentItem:LucideIcon {name:"close";iconColor:Theme.textSecondary}
+                    onClicked:root.close()
                 }
             }
-        }
-
-        // 3. 发送快捷键
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text { text: "发送消息快捷键"; color: Theme.textPrimary; font.family: Theme.fontUI; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: "输入多行文字时可切换为 Ctrl+Enter 发送"; color: Theme.textMuted; font.family: Theme.fontUI; font.pixelSize: 11 }
-            }
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-                Layout.preferredWidth: 156
-                Layout.preferredHeight: 28
-                radius: 5
-                color: Theme.segmentedTrack
-
-                RowLayout {
-                    anchors.fill: parent; anchors.margins: 2; spacing: 2
-                    Rectangle {
-                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 3
-                        color: !Theme.ctrlEnterToSend ? Theme.cardSurface : "transparent"
-                        Text { anchors.centerIn: parent; text: "Enter"; color: !Theme.ctrlEnterToSend ? Theme.textPrimary : Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 11 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Theme.ctrlEnterToSend = false }
-                    }
-                    Rectangle {
-                        Layout.fillWidth: true; Layout.fillHeight: true; radius: 3
-                        color: Theme.ctrlEnterToSend ? Theme.cardSurface : "transparent"
-                        Text { anchors.centerIn: parent; text: "Ctrl+Enter"; color: Theme.ctrlEnterToSend ? Theme.textPrimary : Theme.textSecondary; font.family: Theme.fontMono; font.pixelSize: 11 }
-                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: Theme.ctrlEnterToSend = true }
-                    }
+            Rectangle {Layout.fillWidth:true;implicitHeight:1;color:Theme.borderHairline}
+            Option {visible:root.section===0;title:"外观主题";choices:["浅色","深色"];second:Theme.darkMode;onChoose:v=>Theme.darkMode=v}
+            Option {visible:root.section===0;title:"消息间距";choices:["标准","紧凑"];second:Theme.compactDensity;onChoose:v=>Theme.compactDensity=v}
+            Button {
+                visible:root.section===1;enabled:!demoMode&&root.store.authenticated
+                Layout.fillWidth:true;implicitHeight:50
+                background:Rectangle {radius:10;color:parent.hovered?Theme.hoverSurface:Theme.subtleSurface}
+                contentItem:RowLayout {
+                    Caption {text:"AI 调用接口设置";color:Theme.accent;Layout.leftMargin:8;Layout.fillWidth:true}
+                    LucideIcon {name:"chevronRight";iconColor:Theme.accent}
                 }
+                onClicked:{root.close();root.configureAI()}
             }
-        }
-
-        // 4. @角色 单次提问后自动恢复普通聊天
-        RowLayout {
-            Layout.fillWidth: true
-            spacing: 12
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text { text: "@AI 提问后自动恢复普通聊天"; color: Theme.textPrimary; font.family: Theme.fontUI; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: "防止提问一句后忘记取消角色，将下一句闲聊误发给 AI"; color: Theme.textMuted; font.family: Theme.fontUI; font.pixelSize: 11 }
+            Option {visible:root.section===1;title:"群聊提问后";choices:["保持 @","取消 @"];second:Theme.autoResetAiTarget;onChoose:v=>Theme.autoResetAiTarget=v}
+            Option {visible:root.section===2;title:"发送消息";choices:["Enter","Ctrl+Enter"];second:Theme.ctrlEnterToSend;onChoose:v=>Theme.ctrlEnterToSend=v}
+            RowLayout {
+                visible:root.section===2;Layout.preferredHeight:44
+                Caption {text:"换行";Layout.fillWidth:true}
+                Caption {text:Theme.ctrlEnterToSend?"Enter":"Shift+Enter";color:Theme.textSecondary;Layout.rightMargin:12}
             }
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-                Layout.preferredWidth: 42
-                Layout.preferredHeight: 22
-                radius: 11
-                color: Theme.autoResetAiTarget ? Theme.accent : Theme.segmentedTrack
-
-                Rectangle {
-                    y: 3
-                    x: Theme.autoResetAiTarget ? 23 : 3
-                    width: 16; height: 16; radius: 8
-                    color: "#FFFFFF"
-                    Behavior on x { NumberAnimation { duration: 120 } }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: Theme.autoResetAiTarget = !Theme.autoResetAiTarget
-                }
-            }
-        }
-
-        Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
-
-        // 5. 服务端信息与清屏操作
-        RowLayout {
-            Layout.fillWidth: true
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 2
-                Text { text: "服务端连接地址"; color: Theme.textSecondary; font.family: Theme.fontUI; font.pixelSize: 12 }
-                Text { text: demoMode ? "离线" : "ws://127.0.0.1:8090/v2/ws"; color: Theme.textMuted; font.family: Theme.fontMono; font.pixelSize: 11 }
-            }
-            Item { Layout.fillWidth: true }
-
-            Rectangle {
-                visible: !!root.store.activeSession
-                height: 28
-                width: clrLbl.implicitWidth + 18
-                radius: Theme.radiusSm
-                color: clrHover.hovered ? Theme.hoverSurface : Theme.subtleSurface
-                border.width: 1
-                border.color: Theme.borderHairline
-                Text {
-                    id: clrLbl
-                    anchors.centerIn: parent
-                    text: "清空当前屏幕消息"
-                    color: Theme.textSecondary
-                    font.family: Theme.fontUI
-                    font.pixelSize: 12
-                }
-                MouseArea {
-                    id: clrHover
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: {
-                        root.store.clearActiveMessages();
-                        root.close();
-                    }
-                }
-            }
-        }
+            Item {Layout.fillHeight:true}
         }
     }
 }
-

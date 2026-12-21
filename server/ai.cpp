@@ -53,6 +53,7 @@ constexpr int kConnectTimeoutSec = 20;          // 连接超时（秒）
 const char* endpointFor(const std::string& provider) {
   if (provider == "deepseek") return "https://api.deepseek.com/chat/completions";
   if (provider == "openai") return "https://api.openai.com/v1/chat/completions";
+  if (provider == "doubao") return "https://ark.cn-beijing.volces.com/api/v3/chat/completions";
   if (provider == "gemini")
     return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
   return nullptr;

@@ -5,7 +5,7 @@
 //   * namespace relay；配置表 configs 存于聊天库（不含 key），key 存于独立密钥库。
 //   * 密钥库默认 ~/.relaychat-keys.sqlite3（0600），可用环境变量 RELAY_KEYS 覆盖，
 //     由 initConfigs attach 到同一连接，不影响聊天原库备份，绝不下发 key。
-//   * ops：configs / saveConfig / deleteConfig；provider 限 deepseek/openai/gemini，
+//   * ops：configs / saveConfig / deleteConfig；provider 限 deepseek/openai/gemini/doubao，
 //     effort 限 default/none/low/medium/high/max；key 非空、无空白、无控制字符。
 //   * 仅限定当前 uid 名下配置；deleteConfig 若被 bots.cid 引用则拒绝。
 //   * 业务错误抛 std::invalid_argument(中文)，数据库等异常抛 std::runtime_error。
@@ -112,7 +112,7 @@ std::string trim(const std::string& s) {
 }
 
 bool validProvider(const std::string& p) {
-  return p == "deepseek" || p == "openai" || p == "gemini";
+  return p == "deepseek" || p == "openai" || p == "gemini" || p == "doubao";
 }
 
 bool validEffort(const std::string& e) {
@@ -248,7 +248,7 @@ Json::Value saveConfig(sqlite3* db, const std::string& uid, const Json::Value& r
 
   const std::string provider = trim(req.get("provider", "").asString());
   if (!validProvider(provider))
-    throw std::invalid_argument("provider 须为 deepseek/openai/gemini");
+    throw std::invalid_argument("provider 须为 deepseek/openai/gemini/doubao");
 
   const std::string model = trim(req.get("model", "").asString());
   const int modelLen = utf8Len(model);

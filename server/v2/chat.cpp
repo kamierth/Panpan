@@ -246,12 +246,13 @@ Json::Value rowToMessage(sqlite3* db, Stmt& st) {
       avatar = u.colText(1);
     }
   } else if (sender < 0) {
-    Stmt b(db, "SELECT name, avatar FROM bots WHERE bid = ? AND gid = ?");
+    Stmt b(db, "SELECT name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM bots WHERE bid = ? AND gid = ?");
     b.bindInt64(1, -sender);
     b.bindInt64(2, target);
     if (b.step()) {
       name = b.colText(0);
       avatar = b.colText(1);
+      if (avatar == "default") avatar = "provider:" + b.colText(2);
     }
   }
   m["name"] = name;

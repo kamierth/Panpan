@@ -362,7 +362,7 @@ private:
         const bool botOp =
             op == "bots" || op == "addBot" || op == "removeBot" || op == "askBot" ||
             op == "createPrivateBot" || op == "botAvatar";
-        const bool configOp = op == "configs" || op == "saveConfig" || op == "deleteConfig";
+        const bool configOp = op == "testConfig" || op == "configs" || op == "saveConfig" || op == "deleteConfig";
         if (!configOp && !accountOp && !chatOp && !fileOp && !botOp) {
             sendError(t.conn, t.id, op, "未知操作");
             return;
@@ -374,6 +374,32 @@ private:
         }
 
         try {
+            if (op == "testConfig") {
+                ai::Config cfg;
+                auto cid = t.req.get("cid","").asString();
+                auto provider = t.req.get("provider","").asString();
+                auto key = t.req.get("key","").asString();
+                if (!cid.empty()) {
+                    cfg = relay::getConfig(db,uid,cid);
+                    if (cfg.provider != provider && key.empty())
+                        throw std::invalid_argument("切换服务商需要新密钥");
+                }
+                if (!key.empty()) cfg.key = key;
+                cfg.provider = provider;
+                cfg.model = t.req.get("model","").asString();
+                cfg.effort = t.req.get("effort","default").asString();
+                if (cfg.model.empty() || cfg.model.size()>128 || cfg.effort.size()>16 ||
+                    cfg.key.empty() || cfg.key.size()>4096)
+                    throw std::invalid_argument("请检查模型和 API Key");
+                auto done = [conn=t.conn,id=t.id](bool ok,std::string) {
+                    if (!conn->connected()) return;
+                    if (ok) sendOk(conn,id,"testConfig",Json::Value(Json::objectValue));
+                    else sendError(conn,id,"testConfig","测试失败，请检查密钥、模型权限或网络");
+                };
+                if (!ai::submitConfigured(std::move(cfg),"Reply only OK.","Ping",done))
+                    throw std::invalid_argument("无法测试，请检查服务商或稍后重试");
+                return;
+            }
             Json::Value data;
             std::vector<std::string> recipients;
             if (op == "addBot" || op == "createPrivateBot") {

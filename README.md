@@ -34,11 +34,11 @@ wsl.exe -e bash run.sh
 
 ## AI 私聊和模型设置
 
-桌面端登录后，打开左下角设置 → AI 调用接口设置，选择 DeepSeek、OpenAI 或 Gemini，在服务商官网申请密钥并填入。模型 ID 可以自行修改，思考程度建议先用模型默认。默认 DeepSeek 选项继续读取服务端环境变量，原有群 AI 也沿用此方式。
+桌面端登录后，打开左下角设置 → AI 设置 → AI 调用接口设置，选择 DeepSeek、OpenAI、Gemini 或豆包（火山方舟），在服务商官网申请密钥并填入。模型 ID 可以自行修改，思考程度建议先用模型默认。默认 DeepSeek 选项继续读取服务端环境变量，原有群 AI 也沿用此方式。
 
 点击左侧加号 → 创建 AI 私聊，或由群主在群聊资料添加 AI。选择已保存配置，填写角色设定。私聊直接发送文字，群聊输入 @。AI 每次只收到本次问题和角色设定，不读取历史和附件。调用费由配置所有者承担。创建者点开 AI 资料可更换头像。
 
-服务端将密钥保存在 WSL 用户目录下独立的 .relaychat-keys.sqlite3 文件（0600，未加密）。请勿分享密钥库。只恢复聊天数据库时需重新填写密钥。服务端只连接三家服务商的固定官方地址。
+服务端将密钥保存在 WSL 用户目录下独立的 .relaychat-keys.sqlite3 文件（0600，未加密）。请勿分享密钥库。只恢复聊天数据库时需重新填写密钥。服务端只连接四家服务商的固定官方地址。
 
 ## 试用流程
 
@@ -52,3 +52,9 @@ wsl.exe -e bash run.sh
 本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。网页访客协议见 [PROTOCOL.md](PROTOCOL.md)，桌面协议见 [V2.md](V2.md) 和 [V3.md](V3.md)。
 
 默认头像取自 [GitHub identicon](https://github.com/identicons/relaychat.png)。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。
+
+### 连接测试与头像
+
+「测试连接」按当前表单发送一次简短请求，使用已保存的配置时可以留空密钥。测试可能计费，不会自动保存或写入聊天记录。豆包模型 ID 可替换为已开通的火山方舟模型或接入点 ID。
+
+未上传自定义头像的 AI 使用服务商品牌图标。DeepSeek、OpenAI 和 Gemini 图标来自 [Lobe Icons](https://github.com/lobehub/lobe-icons)，豆包头像来自[豆包官网](https://www.doubao.com/chat/)。

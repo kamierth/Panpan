@@ -28,9 +28,15 @@ async def main():
         await b.expect_error("deleteConfig", cid=cid)
         bot = dict(name="小鱼", prompt="简单回答", avatar="default", cid=cid)
         await b.expect_error("createPrivateBot", **bot)
+        await b.expect_error("testConfig", cid=cid, key="", **config)
+        await a.expect_error("testConfig", cid=cid, key="", **dict(config, provider="openai"))
+        if "--live" in sys.argv:
+            await a.call("testConfig", cid=cid, key="", timeout=90, **config)
+            print("PASS saved API connection test")
         print("PASS config isolation")
         private = await a.call("createPrivateBot", **bot)
         assert private["group"]["privateAI"]
+        assert private["bots"][0]["provider"]=="deepseek"
         gid = private["group"]["gid"]
         bid = private["bots"][0]["bid"]
         for op in ["join", "findGroup", "group", "bots"]:

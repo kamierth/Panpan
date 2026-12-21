@@ -14,13 +14,13 @@ Rectangle {
     property bool creatingPrivate:false
     property bool resumeCreation:false
     property var savedConfigs:demoMode?[]:store.configs
-    readonly property var sites:["https://platform.deepseek.com/api_keys","https://platform.openai.com/api-keys","https://aistudio.google.com/apikey"]
-    readonly property var providers:["deepseek","openai","gemini"]
+    readonly property var sites:["https://platform.deepseek.com/api_keys","https://platform.openai.com/api-keys","https://aistudio.google.com/apikey","https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"]
+    readonly property var providers:["deepseek","openai","gemini","doubao"]
     readonly property var efforts:provider.currentIndex===0?["default","none","high","max"]:["default","low","medium","high"]
     function fillPreset(){
         let i=provider.currentIndex
         cfgName.text=provider.currentText
-        modelId.text=["deepseek-flash","gpt-5.4-mini","gemini-helium"][i]
+        modelId.text=["deepseek-flash","gpt-5.4-mini","gemini-helium","doubao-seed-2-0-lite-260215"][i]
         effort.currentIndex=0;secret.clear()
     }
     function fillConfig(i){
@@ -33,15 +33,31 @@ Rectangle {
     function openConfigs(resume=false){
         resumeCreation=resume;panel="configs";fillConfig(0)
     }
-    function saveConfig(){
+    property bool testing:false
+    property string testResult:""
+    property bool testPassed:false
+    property int testSerial:0
+    readonly property string testFields:[provider.currentIndex,modelId.text,effort.currentIndex,saved.currentIndex].join("|")
+    onTestFieldsChanged:testResult=""
+    function saveConfig(testOnly=false){
         let c=savedConfigs[saved.currentIndex-1]
         if(!cfgName.text.trim()||!modelId.text.trim()||(!c&&!secret.text.trim())){warning="请填写配置名称、模型与 API Key";return}
         if(c&&c.provider!==providers[provider.currentIndex]&&!secret.text.trim()){warning="切换服务商需要填写新的密钥";return}
         let args={name:cfgName.text.trim(),model:modelId.text.trim(),provider:providers[provider.currentIndex],key:secret.text.trim(),effort:efforts[effort.currentIndex]}
         if(c)args.cid=c.cid
+        if(testOnly){
+            if(!wire.connected){warning="服务未连接";return}
+            testing=true;testResult=""
+            let serial=++testSerial
+            store.req("testConfig",args,err=>{
+                if(serial!==testSerial)return
+                testing=false;testPassed=!err;testResult=err||"连接成功，模型已回复"
+            })
+            return
+        }
         let before=savedConfigs.map(v=>v.cid)
         store.req("saveConfig",args,d=>{
-            store.configs=d.configs;secret.clear()
+            store.configs=d.configs;secret.clear();store.refreshGroup()
             let i=d.configs.findIndex(v=>c?v.cid===c.cid:!before.includes(v.cid))
             if(resumeCreation){panel="bot";botConfig.currentIndex=i+1}
             else fillConfig(i+1)
@@ -76,7 +92,7 @@ Rectangle {
         return ""
     }
     function choose(sid) { store.selectSession(sid); panel=""; search.clear() }
-    onPanelChanged: { if(panel!=="configs" && secret)secret.clear(); warning=""; composer.dismissPicker() }
+    onPanelChanged: { if(panel!=="configs" && secret){secret.clear();testSerial++;testing=false;testResult=""} warning=""; composer.dismissPicker() }
     component LabelText: Text {
         font.family: Theme.fontUI; font.pixelSize: 14; color: Theme.textPrimary
         textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
@@ -264,7 +280,7 @@ Rectangle {
         onAskChosen:composer.insertAiFollowup(root.selectedText)
     }
     property bool numberQuery: /^[0-9]+$/.test(search.text.trim())
-    property var botList: !root.group?[]:demoMode?backend.roles.map(r=>Object.assign({},r,{isBot:true,avatarUrl:Theme.defaultPhoto})):store.bots
+    property var botList: !root.group?[]:demoMode?backend.roles.map(r=>Object.assign({},r,{isBot:true,avatarUrl:Theme.aiAvatarForRole(r.id)})):store.bots
     property bool owner: group && current.ownerId===store.currentUserId
     property var person: null
     property string previousPanel: ""
@@ -387,7 +403,7 @@ Rectangle {
                     Layout.fillHeight:true;Layout.fillWidth:true
                     clip:true;contentWidth:availableWidth
                     ColumnLayout {
-                        width:configScroll.availableWidth-8;spacing:10
+                        width:configScroll.availableWidth-8;spacing:7;enabled:!root.testing
                         LabelText {text:"已保存的配置";color:Theme.textSecondary}
                         Choice {
                             id:saved;Layout.fillWidth:true
@@ -396,10 +412,10 @@ Rectangle {
                         }
                         LabelText {text:"服务商"}
                         Choice {
-                            id:provider;Layout.fillWidth:true;model:["DeepSeek","OpenAI","Google Gemini"]
+                            id:provider;Layout.fillWidth:true;model:["DeepSeek","OpenAI","Google Gemini","豆包 · 火山方舟"]
                             onActivated:root.fillPreset()
                         }
-                        LabelText {Layout.fillWidth:true;text:root.sites[provider.currentIndex]||"";font.pixelSize:12;color:Theme.accent
+                        LabelText {Layout.fillWidth:true;text:"前往 "+provider.currentText+" 获取 API Key ↗";font.pixelSize:12;color:Theme.accent
                             TapHandler {onTapped:Qt.openUrlExternally(root.sites[provider.currentIndex])}
                         }
                         Field {id:cfgName;placeholderText:"配置名称";maximumLength:32}
@@ -411,10 +427,14 @@ Rectangle {
                             Action {secondary:true;text:"Pro";onClicked:modelId.text="deepseek-v4-pro"}
                         }
                         LabelText {text:"思考程度"}
-                        Choice {id:effort;Layout.fillWidth:true;model:provider.currentIndex===0?["模型默认","关闭","高","最高"]:["模型默认","低","中","高"]}
-                        Field {id:secret;echoMode:TextInput.Password;placeholderText:saved.currentIndex>0?"API Key（留空则保留）":"API Key";selectByMouse:true}
-                        LabelText {text:"密钥单独保存在本机服务端。群成员使用该 AI 时，调用费用由配置所有者承担。";Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary}
-                        Action {text:"保存配置";onClicked:root.saveConfig()}
+                        Choice {id:effort;Layout.fillWidth:true;model:provider.currentIndex===3?["模型默认"]:provider.currentIndex===0?["模型默认","关闭","高","最高"]:["模型默认","低","中","高"]}
+                        Field {id:secret;onTextChanged:root.testResult="";echoMode:TextInput.Password;placeholderText:saved.currentIndex>0?"API Key（留空则保留）":"API Key";selectByMouse:true}
+                        LabelText {text:"测试会调用一次模型，可能产生费用。群成员使用该 AI 时，调用费用由配置所有者承担。";Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary}
+                        LabelText {visible:!!root.testResult;text:root.testResult;color:root.testPassed?Theme.accent:Theme.statusDanger;Layout.fillWidth:true;wrapMode:Text.Wrap}
+                        RowLayout {
+                            Action {enabled:!root.testing;secondary:true;text:root.testing?"测试中…":"测试连接";onClicked:root.saveConfig(true)}
+                            Action {enabled:!root.testing;text:"保存配置";onClicked:root.saveConfig()}
+                        }
                         Action {visible:saved.currentIndex>0;secondary:true;danger:true;text:"删除此配置";onClicked:{
                             let c=root.savedConfigs[saved.currentIndex-1]
                             if(c)store.req("deleteConfig",{cid:c.cid},d=>{store.configs=d.configs;root.fillConfig(0);store.notice="已删除配置"})
@@ -445,6 +465,13 @@ Rectangle {
                     Action {visible:!person?.isBot && (root.group || current?.targetId!==person?.userId);text:selfProfile?"编辑资料":"发起私聊";onClicked:{if(selfProfile)root.editProfile();else if(store.openPrivateChat(person.userId)){panel="";search.clear()}}}
                     Action {visible:!!person?.isBot && !privateAI;text:"在群里提问";onClicked:{composer.setTargetRole(person);panel=""}}
                     Action {visible:!!person?.isBot && root.owner && !demoMode;text:"更换 AI 头像";onClicked:root.pick("editBot")}
+                    Action {visible:!!person?.isBot && root.owner && !demoMode && !!person.avatarUrl?.toString().startsWith("data:");secondary:true;text:"恢复服务商头像";onClicked:{
+                        let sid=store.activeSessionId,bid=person.id
+                        store.req("botAvatar",{gid:current.targetId,bid,avatar:"default"},d=>{
+                            store.applyBots(sid,d.bots)
+                            if(store.activeSessionId===sid)person=store.bots.find(b=>b.id===bid)
+                        })
+                    }}
                     Action {visible:!!person?.isBot && !privateAI && root.owner && !demoMode;secondary:true;danger:true;text:"从群里移除";onClicked:{store.changeBot("removeBot",{bid:person.id});panel="info"}}
                     Action {visible:previousPanel!=="";text:"返回群资料";secondary:true;onClicked:panel=previousPanel}
                 }
@@ -462,7 +489,7 @@ Rectangle {
                 }
                 ColumnLayout {
                     visible:panel==="bot";spacing:7
-                    AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitWidth:64;implicitHeight:64;circle:true;source:botAvatar;maskColor:Theme.sidebarSurface;TapHandler{onTapped:root.pick("bot")}}
+                    AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitWidth:64;implicitHeight:64;circle:true;source:botAvatar.startsWith("data:")?botAvatar:Theme.providerPhoto(savedConfigs[botConfig.currentIndex-1]?.provider);maskColor:Theme.sidebarSurface;TapHandler{onTapped:root.pick("bot")}}
                     Action {text:"选择 AI 头像";secondary:true;onClicked:root.pick("bot")}
                     Field {id:botName;maximumLength:24;placeholderText:"名字，例如 小悠"}
                     RowLayout {

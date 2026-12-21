@@ -37,11 +37,11 @@ Item {
         let row=sessions.find(x=>x.sessionId===sid)
         if(!row)return
         if(row.privateAI && list.length){
-            row.avatarUrl=avatar(list[0].avatar)
+            row.avatarUrl=avatar(list[0].avatar,list[0].provider)
             sessions=sessions.slice()
         }
         if(sid!==activeSessionId)return
-        bots=list.map(b=>({id:b.bid,name:b.name,avatar:"AI",avatarUrl:avatar(b.avatar),prompt:"AI",isBot:true,color:"#458BD0"}))
+        bots=list.map(b=>({id:b.bid,name:b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0"}))
         for(let b of bots)updateFaces("-"+b.id,b.name,b.avatarUrl)
     }
     property string notice: ""
@@ -57,7 +57,7 @@ Item {
         let id=wire.request(op,args)
         if(id && done)pending[id]=done
     }
-    function avatar(a){return a && a.startsWith("data:image/jpeg;base64,")?a:Theme.defaultPhoto}
+    function avatar(a,provider){if(a?.startsWith("provider:"))return Theme.providerPhoto(a.slice(9));if(provider&&!a?.startsWith("data:"))return Theme.providerPhoto(provider);return a && a.startsWith("data:image/jpeg;base64,")?a:Theme.defaultPhoto}
     function person(u){return {name:u.name,userId:u.uid,avatarUrl:avatar(u.avatar),isSelf:u.uid===currentUserId}}
     function auth(op,args){
         notice=""
@@ -170,6 +170,7 @@ Item {
             }
             if(msg.type==="message"){s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
+            if(msg.op==="testConfig"&&cb){cb(msg.type==="error"?msg.message:"");return}
             if(msg.type==="error"){s.notice=msg.message;s.aiThinking=false;return}
             if(cb)cb(msg.data)
         }

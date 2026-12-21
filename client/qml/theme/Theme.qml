@@ -109,12 +109,11 @@ QtObject {
         Qt.resolvedUrl("../assets/people/gaearon.jpg")
     ]
 
-    readonly property var defaultAiAvatars: [
-        Qt.resolvedUrl("../assets/people/relaychat.png"),
-        Qt.resolvedUrl("../assets/people/relaychat.png"),
-        Qt.resolvedUrl("../assets/people/relaychat.png"),
-        Qt.resolvedUrl("../assets/people/relaychat.png")
-    ]
+    function providerPhoto(provider) {
+        let name=["deepseek","openai","gemini","doubao"].includes(provider)?provider:"deepseek"
+        return Qt.resolvedUrl("../assets/people/"+name+".png").toString()
+    }
+    readonly property var defaultAiAvatars: ["deepseek","doubao","gemini","openai"].map(providerPhoto)
 
     function aiAvatarForRole(roleId) {
         if (roleId === "role_cr")

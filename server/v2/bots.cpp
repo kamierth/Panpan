@@ -252,13 +252,14 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
   if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员");
 
   Json::Value arr(Json::arrayValue);
-  Stmt st(db, "SELECT bid, name, avatar FROM bots WHERE gid = ? ORDER BY bid");
+  Stmt st(db, "SELECT bid, name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM bots WHERE gid = ? ORDER BY bid");
   st.bindInt64(1, gid);
   while (st.step()) {
     Json::Value b;
     b["bid"] = std::to_string(st.colInt64(0));
     b["name"] = st.colText(1);
     b["avatar"] = st.colText(2);
+    b["provider"] = st.colText(3);
     arr.append(std::move(b));
   }
 
@@ -519,12 +520,13 @@ Json::Value botReply(sqlite3* db, const std::string& uid, const Json::Value& req
 
   std::string name, avatar;
   {
-    Stmt st(db, "SELECT name, avatar FROM bots WHERE gid = ? AND bid = ?");
+    Stmt st(db, "SELECT name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM bots WHERE gid = ? AND bid = ?");
     st.bindInt64(1, gid);
     st.bindInt64(2, bid);
     if (!st.step()) throw std::invalid_argument("机器人不存在");
     name = st.colText(0);
     avatar = st.colText(1);
+    if (avatar == "default") avatar = "provider:" + st.colText(2);
   }
 
   std::string text = trim(answer);
