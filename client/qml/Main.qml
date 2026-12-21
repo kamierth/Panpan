@@ -18,7 +18,9 @@ ApplicationWindow {
     color: "transparent"
 
     property bool showPreviewTools: false
-    LocalMockStore { id: localData; backend: mockBackend }
+    LocalMockStore { id: previewData; backend: mockBackend }
+    LiveStore { id: realData }
+    readonly property var localData: demoMode ? previewData : realData
 
     // 供自动化自我视觉审查调用的场景切换钩子
     function setReviewState(stateKey) {
@@ -73,6 +75,7 @@ ApplicationWindow {
         onActivated: settingsDialog.opened ? settingsDialog.close() : settingsDialog.open()
     }
     Shortcut {
+        enabled: demoMode
         sequence: "Ctrl+Shift+R"
         onActivated: roleDialog.opened ? roleDialog.close() : roleDialog.openForRole("")
     }
@@ -103,10 +106,15 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
+            AccountView {
+                anchors.fill:parent
+                visible: !demoMode && !realData.authenticated
+                store:realData
+            }
             JoinView {
                 id: joinView
                 anchors.fill: parent
-                store: localData; visible: !localData.authenticated
+                store: previewData; visible: demoMode && !previewData.authenticated
                 backend: mockBackend
                 onOpenRolesRequested: roleDialog.openForRole("")
                 onOpenSettingsRequested: settingsDialog.open()

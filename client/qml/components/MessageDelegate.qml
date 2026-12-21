@@ -9,6 +9,8 @@ Item {
     height: innerLoader.height + topGap
 
     required property int index
+    property var attachment: null
+    signal retrieve(bool show)
     property string photo: ""
     required property string msgId
     required property string senderName
@@ -50,7 +52,7 @@ Item {
         id: singleLineMetrics
         font.family: Theme.fontUI
         font.pixelSize: Theme.textBase
-        text: root.rawText.indexOf("\n") >= 0 ? root.rawText.slice(0, root.rawText.indexOf("\n")) : root.rawText
+        text: root.attachment ? "点击另存为附件 "+root.rawText : root.rawText.indexOf("\n") >= 0 ? root.rawText.slice(0, root.rawText.indexOf("\n")) : root.rawText
     }
 
     readonly property bool isMultiLineOrCode: hasCodeSegment || root.rawText.indexOf("\n") >= 0
@@ -154,23 +156,13 @@ Item {
                     // AI 角色轻量标记（克制无彩色大胶囊）
                     Text {
                         visible: root.isAI
-                        text: "AI 角色"
+                        text: "AI"
                         color: Theme.textMuted
                         font.family: Theme.fontUI
                         font.pixelSize: 11
                     }
 
                     // @角色 提问目标指示
-                    Text {
-                        visible: root.targetRole.length > 0
-                        text: "@" + root.targetRole
-                        color: Theme.accent
-                        font.family: Theme.fontUI
-                        font.pixelSize: 11
-                        font.weight: Font.Medium
-                        textFormat: Text.PlainText
-                    }
-
                     Text {
                         text: root.msgTime
                         color: Theme.textMuted
@@ -205,6 +197,12 @@ Item {
                         anchors.topMargin: 9
                         spacing: 7
 
+                        Row {
+                            visible: !!root.attachment
+                            spacing: 14
+                            Text {visible:!!root.attachment?.image;text:"查看图片";color:Theme.accent;TapHandler{onTapped:root.retrieve(true)}}
+                            Text {text:"另存为";color:Theme.accent;TapHandler{onTapped:root.retrieve(false)}}
+                        }
                         Repeater {
                             model: root.segments
                             delegate: Loader {

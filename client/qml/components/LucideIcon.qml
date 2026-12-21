@@ -12,6 +12,8 @@ Item {
 
     function svgPathFor(n) {
         switch (n) {
+        case "image": return "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2 M3 17l5-5 4 4 4-5 5 6 M10 8a1.5 1.5 0 1 0-3 0 1.5 1.5 0 1 0 3 0"
+        case "file": return "M3 7V5q0-2 2-2h5l3 3h6q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7 M3 9h18"
         case "menu":
             return "M4 6h16 M4 12h16 M4 18h16";
         case "search":

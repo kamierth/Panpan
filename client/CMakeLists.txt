@@ -12,6 +12,7 @@ qt_standard_project_setup()
 
 qt_add_executable(RelayChat WIN32
     main.cpp
+    live/bridge.cpp live/bridge.h
     chatclient.h
     chatclient.cpp
     messagemodel.h
@@ -33,7 +34,7 @@ qt_add_resources(RelayChat "qml"
 )
 
 # 新版模块化 Fluent & Craft 无边框 UI 资源树
-file(GLOB avatars CONFIGURE_DEPENDS "qml/assets/avatars/*.png")
+file(GLOB avatars CONFIGURE_DEPENDS "qml/assets/people/*")
 qt_add_resources(RelayChat "fluent_ui"
     PREFIX "/ui"
     BASE "qml"
@@ -42,6 +43,7 @@ qt_add_resources(RelayChat "fluent_ui"
         qml/components/AvatarItem.qml
         qml/components/LocalMockStore.qml
         qml/Main.qml
+        qml/components/LiveStore.qml
         qml/theme/qmldir
         qml/theme/Theme.qml
         qml/components/LucideIcon.qml
@@ -53,6 +55,7 @@ qt_add_resources(RelayChat "fluent_ui"
         qml/components/MessageDelegate.qml
         qml/components/ComposerBar.qml
         qml/views/JoinView.qml
+        qml/views/AccountView.qml
         qml/views/LeftSidebarPane.qml
         qml/views/ChatWorkspaceView.qml
         qml/views/RoleManagerDialog.qml

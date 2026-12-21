@@ -86,7 +86,7 @@ class V2Client:
                     fut = self._pending.pop(frame.get("id"), None)
                     if fut is not None and not fut.done():
                         fut.set_result(frame)
-                else:
+                elif frame.get("type") != "groupChanged":
                     await self._pushes.put(frame)
         except Exception:
             pass

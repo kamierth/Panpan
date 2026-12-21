@@ -35,6 +35,7 @@ Rectangle {
 
     signal sendMessageRequested(string text, string roleId)
     signal manageRolesRequested()
+    signal attach(bool picture)
 
     function setTargetRole(roleObj) {
         root.activeRole = roleObj;
@@ -163,133 +164,20 @@ Rectangle {
                 Layout.fillWidth: true
                 spacing: 6
 
-                // @ AI 角色按钮
-                Rectangle {
-                    Layout.preferredHeight: 23
-                    Layout.preferredWidth: atBtnRow.implicitWidth + 12
-                    radius: Theme.radiusSm
-                    color: (atHover.hovered || mentionPopup.opened) ? Theme.hoverSurface : "transparent"
-
-                    RowLayout {
-                        id: atBtnRow
-                        anchors.centerIn: parent
-                        spacing: 4
-                        LucideIcon { width: 13; height: 13; name: "at"; iconColor: root.activeRole ? Theme.accent : Theme.textSecondary }
-                        Text {
-                            text: "AI 角色"
-                            color: Theme.textSecondary
-                            font.family: Theme.fontUI
-                            font.pixelSize: 11
-                        }
-                    }
-
-                    MouseArea {
-                        id: atHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (mentionPopup.opened) {
-                                mentionPopup.close();
-                            } else {
-                                root.mentionStartPos = -1;
-                                mentionPopup.filterKeyword = "";
-                                mentionPopup.highlightedIndex = 0;
-                                mentionPopup.open();
-                            }
-                        }
+                Repeater {
+                    model: ["image","file"]
+                    ToolButton {
+                        implicitWidth:32;implicitHeight:28
+                        enabled:root.connected && !demoMode
+                        contentItem:LucideIcon {name:modelData;iconColor:parent.hovered?Theme.accent:Theme.textSecondary}
+                        background:Rectangle {radius:6;color:parent.hovered?Theme.hoverSurface:"transparent"}
+                        ToolTip.visible:hovered;ToolTip.text:index?"发送文件":"发送图片"
+                        onClicked:root.attach(index===0)
                     }
                 }
-
-                // 插入代码块按钮
-                Rectangle {
-                    Layout.preferredHeight: 23
-                    Layout.preferredWidth: codeBtnRow.implicitWidth + 12
-                    radius: Theme.radiusSm
-                    color: codeHover.hovered ? Theme.hoverSurface : "transparent"
-
-                    RowLayout {
-                        id: codeBtnRow
-                        anchors.centerIn: parent
-                        spacing: 4
-                        LucideIcon { width: 13; height: 13; name: "code"; iconColor: Theme.textSecondary }
-                        Text {
-                            text: "代码块"
-                            color: Theme.textSecondary
-                            font.family: Theme.fontUI
-                            font.pixelSize: 11
-                        }
-                    }
-
-                    MouseArea {
-                        id: codeHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            var tpl = "```C++20\n\n```";
-                            var pos = messageInput.cursorPosition;
-                            var t = messageInput.text;
-                            messageInput.text = t.slice(0, pos) + tpl + t.slice(pos);
-                            messageInput.cursorPosition = pos + 9;
-                            messageInput.forceActiveFocus();
-                        }
-                    }
-                }
-
-                // 锁定连续追问开关（仅在选中 @角色 时出现）
-                Rectangle {
-                    visible: root.activeRole !== null
-                    Layout.preferredHeight: 22
-                    Layout.preferredWidth: pinRow.implicitWidth + 12
-                    radius: Theme.radiusSm
-                    color: !Theme.autoResetAiTarget ? Theme.accentSoftBg : (pinHover.hovered ? Theme.hoverSurface : "transparent")
-
-                    RowLayout {
-                        id: pinRow
-                        anchors.centerIn: parent
-                        spacing: 4
-                        LucideIcon {
-                            width: 11; height: 11; name: "pin"
-                            iconColor: !Theme.autoResetAiTarget ? Theme.accent : Theme.textMuted
-                        }
-                        Text {
-                            text: Theme.autoResetAiTarget ? "单次提问" : "已锁定追问"
-                            color: !Theme.autoResetAiTarget ? Theme.accent : Theme.textMuted
-                            font.family: Theme.fontUI
-                            font.pixelSize: 11
-                        }
-                    }
-
-                    MouseArea {
-                        id: pinHover
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: Theme.autoResetAiTarget = !Theme.autoResetAiTarget
-                    }
-                }
-
-                Item { Layout.fillWidth: true }
-
-                Text {
-                    visible: messageInput.length > 1500
-                    text: messageInput.length + " / 2000"
-                    color: messageInput.length > 2000 ? Theme.statusDanger : Theme.textMuted
-                    font.family: Theme.fontMono
-                    font.pixelSize: 11
-                }
-
-                Text {
-                    text: root.activeRole !== null
-                          ? "仅外发本条问题与本地提示词"
-                          : (Theme.ctrlEnterToSend ? "Ctrl+Enter 发送" : "Enter 发送 · Shift+Enter 换行")
-                    color: Theme.textMuted
-                    font.family: Theme.fontUI
-                    font.pixelSize: 11
-                }
+                Item {Layout.fillWidth:true}
+                Text {visible:messageInput.length>1800;text:messageInput.length+" / 2000";color:Theme.textSecondary}
             }
-
             // 2. 主编辑行（左侧内嵌 @角色名 × 芯片 + 多行自适应输入框 + 发送按钮）
             RowLayout {
                 Layout.fillWidth: true
@@ -352,7 +240,7 @@ Rectangle {
                                          ? "连接已断开，重连后可继续发送消息…"
                                          : (root.activeRole
                                             ? ("向 @" + root.activeRole.name + " 提问…")
-                                            : "输入消息，按 @ 选择 AI 角色")
+                                            : "输入消息…")
                         placeholderTextColor: Theme.textMuted
                         color: Theme.textPrimary
                         selectionColor: Theme.textSelection
@@ -373,7 +261,7 @@ Rectangle {
                             var cur = cursorPosition;
                             var before = text.slice(0, cur);
                             var atIdx = before.lastIndexOf("@");
-                            if (atIdx >= 0) {
+                            if (atIdx >= 0 && root.roles.length > 0) {
                                 var prevChar = atIdx > 0 ? before.charAt(atIdx - 1) : " ";
                                 var query = before.slice(atIdx + 1);
                                 if ((atIdx === 0 || prevChar === " " || prevChar === "\n")

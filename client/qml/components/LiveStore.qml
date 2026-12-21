@@ -1,0 +1,143 @@
+import QtQuick
+import "../theme"
+
+Item {
+    id: s
+    visible: false
+    property bool authenticated: false
+    property string currentUserId: ""
+    property string currentUserName: ""
+    property string currentUserAvatar: ""
+    property string currentUserBio: ""
+    property var sessions: []
+    property string activeSessionId: ""
+    property var activeSession: null
+    property var activeMessages: []
+    property var activeGroupMembers: []
+    property var bots: []
+    property string notice: ""
+    property var pending: ({})
+    property var inbox: ({})
+    property string transfer: ""
+    property bool aiThinking: false
+    property string aiThinkingRole: ""
+    signal entered()
+    signal contact(var person)
+    function req(op,args,done) {
+        if(!wire.connected){notice="服务未连接，请先启动服务";wire.open();return}
+        let id=wire.request(op,args)
+        if(id && done)pending[id]=done
+    }
+    function avatar(a){return a && a.startsWith("data:image/jpeg;base64,")?a:Theme.defaultPhoto}
+    function person(u){return {name:u.name,userId:u.uid,avatarUrl:avatar(u.avatar),isSelf:u.uid===currentUserId}}
+    function auth(op,args){
+        notice=""
+        req(op,args,d=>{
+            currentUserId=d.user.uid; currentUserName=d.user.name;currentUserAvatar=avatar(d.user.avatar)
+            authenticated=true
+            if(op==="register")notice="注册成功，个人号码 "+currentUserId+"，请记住此号码"
+            req("list",{},r=>{
+                for(let g of r.groups)add(g,false)
+                for(let u of r.peers)add(u,false)
+                if(sessions.length && !activeSession)selectSession(sessions[0].sessionId)
+            })
+        })
+    }
+    function add(v,focus){
+        let g=!!v.gid, id=g?v.gid:v.uid, sid=(g?"group_":"dm_")+id
+        let x=sessions.find(row=>row.sessionId===sid)
+        if(!x){
+            x={sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:0,lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
+            sessions=sessions.concat([x])
+        }
+        if(!g){x.title=v.name;x.avatarUrl=avatar(v.avatar)}
+        if(focus){selectSession(sid);entered()}
+        return x
+    }
+    function openPrivateChat(uid){
+        if(uid===currentUserId){notice="这是你自己的号码";return false}
+        req("user",{uid:uid},d=>add(d.user,true));return true
+    }
+    function showUser(uid){req("user",{uid:uid},d=>contact(person(d.user)))}
+    function refreshGroup(){
+        if(activeSession?.chatType!=="group")return
+        let gid=activeSession.targetId,sid=activeSessionId
+        req("group",{gid},d=>{if(sid===activeSessionId)activeGroupMembers=d.members.map(person)})
+        changeBot("bots",{})
+    }
+    function changeBot(op,params){
+        let gid=activeSession.targetId,sid=activeSessionId
+        req(op,Object.assign({gid},params),d=>{
+            if(sid===activeSessionId)bots=d.bots.map(b=>({id:b.bid,name:b.name,avatar:"AI",avatarUrl:avatar(b.avatar),prompt:"群聊 AI",isBot:true,color:"#458BD0"}))
+            if(op!=="bots") notice=op==="addBot"?"已添加群 AI":"已移除群 AI"
+        })
+    }
+    function selectSession(sid){
+        let x=sessions.find(r=>r.sessionId===sid)
+        if(!x)return
+        x.unread=0;sessions=sessions.slice()
+        activeSession=x;activeSessionId=sid;activeGroupMembers=[];bots=[]
+        activeMessages=inbox[sid]||[]
+        refreshGroup()
+        req("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
+            for(let m of d.messages)receive(m,false)
+        })
+    }
+    function receive(m,push){
+        let dm=m.kind==="dm", own=m.from===currentUserId
+        let target=dm?(own?m.target:m.from):m.target
+        let sid=(dm?"dm_":"group_")+target
+        let x=sessions.find(r=>r.sessionId===sid)
+        if(!x&&dm&&!own)x=add({uid:m.from,name:m.name,avatar:m.avatar},false)
+        if(!x)return
+        let list=inbox[sid]||[]
+        if(list.some(row=>row.msgId===m.mid))return
+        let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
+        let ai=Number(m.from)<0
+        let row={msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:ai?"ai":"human",targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,file:m.file||null}
+        list=list.concat([row]).sort((a,b)=>Number(a.msgId)-Number(b.msgId)).slice(-500)
+        inbox[sid]=list
+        if(activeSessionId===sid)activeMessages=list
+        else if(push)x.unread++
+        if(dm&&!own){x.avatarUrl=avatar(m.avatar);x.title=m.name}
+        x.lastPreview=list[list.length-1].rawText;x.lastTime=list[list.length-1].msgTime
+        sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
+        if(ai&&push)aiThinking=false
+    }
+    function sendMessage(text,id){
+        if(!activeSession)return
+        let target=activeSession.targetId
+        if(id){
+            aiThinkingRole=bots.find(b=>b.id===id)?.name||"AI";aiThinking=true;expiry.restart()
+            req("askBot",{gid:target,bid:id,text})
+        }else req("send",{target,kind:activeSession.chatType==="group"?"group":"dm",text})
+    }
+    function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
+    function reset(){
+        authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
+        sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};pending={};aiThinking=false;transfer=""
+    }
+    function logout(){reset();wire.close();retry.restart()}
+    Timer{id:retry;interval:1200;onTriggered:if(!demoMode&&!wire.connected)wire.open()}
+    Timer{id:expiry;interval:125000;onTriggered:s.aiThinking=false}
+    Component.onCompleted:if(!demoMode)wire.open()
+    Connections {
+        target:wire
+        function onConnectedChanged(){
+            if(wire.connected){s.notice="";s.transfer=""}
+            else if(!demoMode){s.reset();s.notice="已断开，请重新登录";retry.restart()}
+        }
+        function onProblem(text){s.notice=text;s.transfer="";retry.restart()}
+        function onProgress(text){s.transfer=text}
+        function onFrame(msg){
+            if(msg.type==="groupChanged"){
+                if(s.activeSession?.chatType==="group" && s.activeSession.targetId===msg.gid)s.refreshGroup()
+                return
+            }
+            if(msg.type==="message"){s.receive(msg.message,true);return}
+            let cb=s.pending[msg.id];delete s.pending[msg.id]
+            if(msg.type==="error"){s.notice=msg.message;s.aiThinking=false;return}
+            if(cb)cb(msg.data)
+        }
+    }
+}

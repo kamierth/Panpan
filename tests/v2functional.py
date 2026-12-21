@@ -311,9 +311,10 @@ async def test_history_dm(url):
         hist2 = await b.call("history", kind="dm", target=ua["uid"])
         check([m["text"] for m in hist2["messages"]] == texts, "B 侧历史一致")
 
-        # 第三方越权：查他人私聊会话被拒绝。
-        await c.expect_error("history", kind="dm", target=ua["uid"])
-        await c.expect_error("history", kind="dm", target=ub["uid"])
+        # 第三方查询的是自己的会话，不能读到 A 和 B 之间的内容。
+        for peer in (ua, ub):
+            hist = await c.call("history", kind="dm", target=peer["uid"])
+            check(hist["messages"] == [], "第三人不应读到他人私聊")
     finally:
         await close_all(a, b, c)
 

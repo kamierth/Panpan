@@ -488,6 +488,13 @@ Json::Value chat(sqlite3* db, const std::string& uid,
   const std::string op = req.get("op", "").asString();
   if (op == "create") return opCreate(db, uid, req);
   if (op == "join") return opJoin(db, uid, req);
+  if (op == "findGroup") {
+    const auto group = getGroup(db, parseId(req.get("gid", "").asString()));
+    Json::Value result;
+    result["gid"] = group["gid"];
+    result["name"] = group["name"];
+    return result;
+  }
   if (op == "group") return opGroup(db, uid, req);
   if (op == "list") return opList(db, uid);
   if (op == "send") return opSend(db, uid, req, recipients);

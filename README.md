@@ -1,10 +1,10 @@
 # RelayChat · 轻聊
 
-一个供课程演示的多人聊天室。不同用户可以在同一个房间里使用自己的 AI 角色。所有人都能看到提问和回答，其他成员看不到创建者的角色配置界面。提问时模型可能复述指令，请勿在角色说明里填写秘密。
+轻聊是用 Qt Quick 编写的桌面聊天软件。你可以通过个人号码私聊，通过群号加入群聊，发送文字、图片与文件。群主可以为群聊添加带自定义头像和性格的 AI。成员输入 @ 选择 AI 提问，群内所有人都能看到回答。
 
 ## 本机启动
 
-当前 Windows 桌面端位于 `build/desktop/RelayChat.exe`，需要同时运行服务端。桌面端通过 QSettings 在本机保存角色，与浏览器的角色设置相互独立。两个客户端输入相同房间、不同昵称即可互聊。客户端默认连接本机，暂不支持跨电脑连接。
+先按下文启动服务端，再打开 `build/desktop-v3/RelayChat.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。旧版网页仍使用独立的访客房间，不能与桌面账号互聊。
 
 ### 重新构建桌面端
 
@@ -14,9 +14,9 @@
 $env:Path = "D:/Qt/Tools/mingw1510_64/bin;D:/Qt/Tools/Ninja;D:/Qt/Tools/CMake_64/bin;D:/Qt/6.12.1/mingw_64/bin;$env:Path"
 cmake -S client -B build/qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=D:/Qt/6.12.1/mingw_64
 cmake --build build/qt --parallel 4
-New-Item -ItemType Directory -Force build/desktop | Out-Null
-Copy-Item build/qt/RelayChat.exe build/desktop/
-windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-system-d3d-compiler build/desktop/RelayChat.exe
+New-Item -ItemType Directory -Force build/desktop-v3 | Out-Null
+Copy-Item build/qt/RelayChat.exe build/desktop-v3/
+windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-system-d3d-compiler build/desktop-v3/RelayChat.exe
 ```
 
 ### 启动服务端
@@ -28,17 +28,19 @@ $env:WSLENV = (@($env:WSLENV,'DEEPSEEK_API_KEY/u','DEEPSEEK_MODEL/u') -ne '') -j
 wsl.exe -e bash run.sh
 ```
 
-若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。服务重启将清空内存房间。
+若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。服务重启后，网页版访客房间会清空。
 
 打开 [轻聊](http://127.0.0.1:8090/)。在两个浏览器窗口中输入相同房间和不同昵称。不配置密钥也能聊天。使用真实 AI 会产生 API 费用，默认模型 deepseek-flash。
 
-## 答辩演示
+## 试用流程
 
-1. 两个窗口进入同一房间，展示在线成员和消息广播。第三个窗口进入另一房间验证消息隔离。
-2. 新建一个角色「答辩考官」，指令写「只问一个关于本题性能指标的追问，不直接给答案」。选中它，发送「我用 WebSocket 实现了聊天广播」。
-3. 等待 AI 回答期间，另一个窗口继续普通聊天，观察消息是否及时到达。对比 AI 响应耗时和聊天室转发延迟。
-4. 改动角色指令后再提问，展示回复差异。回到普通聊天模式，说明发送给模型的范围。
+1. 左下角点头像设置昵称和照片。左侧搜索框可以筛选会话、按个人号码查人或按群号查群。右侧的加号用于建群。
+2. 群主点聊天区右上角打开群聊资料，复制群号发给好友。好友搜索该号码，确认群名后加入。点群成员可以查看资料，点真人可发起私聊。
+3. 群主点击「添加 AI」，选择头像，填写名字与性格，例如「小满，喜欢露营，回答简短自然」。输入 @ 后选小满，问「周末野餐带什么？」。提问时仅发送本次问题及角色指令给 DeepSeek，模型可能复述指令，请勿在角色说明里写秘密。
+4. 点图片或文件按钮发送非空附件，单个最大 8 MiB。接收人可查看图片或另存为。只有对应私聊双方或群成员能读取附件。
 
-## 边界
+## 数据与范围
 
-本机演示版，昵称不是身份认证。消息和房间存于内存，不能用作长期存档。角色保存在当前浏览器的本地存储。普通消息只在聊天室分发。主动向 AI 提问会发送该条问题及角色指令，不自动附带房间历史。详见[消息协议](PROTOCOL.md)。
+本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。网页访客协议见 [PROTOCOL.md](PROTOCOL.md)，桌面协议见 [V2.md](V2.md) 和 [V3.md](V3.md)。
+
+默认头像取自 [GitHub identicon](https://github.com/identicons/relaychat.png)。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。

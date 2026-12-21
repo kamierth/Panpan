@@ -142,7 +142,7 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 2
                 Text { text: "发送消息快捷键"; color: Theme.textPrimary; font.family: Theme.fontUI; font.pixelSize: 13; font.weight: Font.Medium }
-                Text { text: "多行代码编写时可切换为 Ctrl+Enter 发送"; color: Theme.textMuted; font.family: Theme.fontUI; font.pixelSize: 11 }
+                Text { text: "输入多行文字时可切换为 Ctrl+Enter 发送"; color: Theme.textMuted; font.family: Theme.fontUI; font.pixelSize: 11 }
             }
             Item { Layout.fillWidth: true }
 
@@ -213,12 +213,12 @@ Popup {
                 Layout.fillWidth: true
                 spacing: 2
                 Text { text: "服务端连接地址"; color: Theme.textSecondary; font.family: Theme.fontUI; font.pixelSize: 12 }
-                Text { text: root.backend.serverEndpoint; color: Theme.textMuted; font.family: Theme.fontMono; font.pixelSize: 11 }
+                Text { text: demoMode ? "离线" : "ws://127.0.0.1:8090/v2/ws"; color: Theme.textMuted; font.family: Theme.fontMono; font.pixelSize: 11 }
             }
             Item { Layout.fillWidth: true }
 
             Rectangle {
-                visible: root.backend.inRoom
+                visible: !!root.store.activeSession
                 height: 28
                 width: clrLbl.implicitWidth + 18
                 radius: Theme.radiusSm

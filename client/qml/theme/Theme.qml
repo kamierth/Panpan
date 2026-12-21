@@ -99,20 +99,21 @@ QtObject {
     ]
 
     // 优先使用已有内置头像资源（兼容 qrc:/ui 与本地文件直接加载）
+    readonly property string defaultPhoto: Qt.resolvedUrl("../assets/people/relaychat.png")
     readonly property var defaultUserAvatars: [
-        Qt.resolvedUrl("../assets/avatars/user_01.png"),
-        Qt.resolvedUrl("../assets/avatars/user_02.png"),
-        Qt.resolvedUrl("../assets/avatars/user_03.png"),
-        Qt.resolvedUrl("../assets/avatars/user_04.png"),
-        Qt.resolvedUrl("../assets/avatars/user_05.png"),
-        Qt.resolvedUrl("../assets/avatars/user_06.png")
+        Qt.resolvedUrl("../assets/people/yyx990803.jpg"),
+        Qt.resolvedUrl("../assets/people/antfu.jpg"),
+        Qt.resolvedUrl("../assets/people/tj.jpg"),
+        Qt.resolvedUrl("../assets/people/sindresorhus.jpg"),
+        Qt.resolvedUrl("../assets/people/torvalds.jpg"),
+        Qt.resolvedUrl("../assets/people/gaearon.jpg")
     ]
 
     readonly property var defaultAiAvatars: [
-        Qt.resolvedUrl("../assets/avatars/ai_01.png"),
-        Qt.resolvedUrl("../assets/avatars/ai_02.png"),
-        Qt.resolvedUrl("../assets/avatars/ai_03.png"),
-        Qt.resolvedUrl("../assets/avatars/ai_04.png")
+        Qt.resolvedUrl("../assets/people/relaychat.png"),
+        Qt.resolvedUrl("../assets/people/relaychat.png"),
+        Qt.resolvedUrl("../assets/people/relaychat.png"),
+        Qt.resolvedUrl("../assets/people/relaychat.png")
     ]
 
     function aiAvatarForRole(roleId) {

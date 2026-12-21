@@ -13,7 +13,7 @@ Item {
     property string currentUserId: "100001"
     property string currentUserName: "周浩东"
     property string currentUserAvatar: Theme.defaultUserAvatars[0]
-    property string currentUserBio: "C++20 / Qt Quick 客户端开发"
+    property string currentUserBio: "爱拍照，也爱逛吃"
 
     // 自增分配游标（用户从 100001 起，群从 200001 起）
     property int nextUserSeq: 100007
@@ -166,8 +166,8 @@ Item {
             targetRole: String(targetRole || ""),
             msgTime: String(timeStr || ""),
             epochMinutes: mins,
-            rawText: String(rawText || ""),
-            segments: isDivider ? [] : parseSegments(rawText),
+            rawText: (targetRole ? "@"+targetRole+" " : "") + String(rawText || ""),
+            segments: isDivider ? [] : parseSegments((targetRole ? "@"+targetRole+" " : "") + rawText),
             isOwn: false,
             groupedWithPrev: false,
             groupedWithNext: false
@@ -353,19 +353,19 @@ Item {
             };
         }
 
-        seedUser("100001", "周浩东", 0, "#2F8CEB", "C++20 / Qt Quick 客户端开发", true);
-        seedUser("100002", "林知夏", 1, "#38A3A5", "网络并发与性能基准压测", true);
-        seedUser("100003", "陈默",   2, "#5C7CFA", "Drogon WebSocket 异步服务端", true);
-        seedUser("100004", "苏航",   3, "#4D9078", "实时会话协议与消息路由", true);
-        seedUser("100005", "许嘉言", 4, "#7965C1", "桌面界面交互与组件体验", false);
-        seedUser("100006", "陆星河", 5, "#D97959", "自动化测试与持续集成", true);
+        seedUser("100001", "周浩东", 0, "#2F8CEB", "爱拍照，也爱逛吃", true);
+        seedUser("100002", "林知夏", 1, "#38A3A5", "收集沿途的日落", true);
+        seedUser("100003", "陈默",   2, "#5C7CFA", "今天也在骑车", true);
+        seedUser("100004", "苏航",   3, "#4D9078", "喜欢老电影", true);
+        seedUser("100005", "许嘉言", 4, "#7965C1", "周末去看海", false);
+        seedUser("100006", "陆星河", 5, "#D97959", "晚安，明天见", true);
         root.usersMap = uMap;
 
         var gMap = {};
         gMap["200001"] = {
             groupId: "200001",
-            name: "轻聊开发组",
-            notice: "讨论 Drogon WebSocket 房间广播、锁粒度优化与 DeepSeek 异步接口联调",
+            name: "周末露营",
+            notice: "周末一起去露营",
             ownerId: "100001",
             avatarColor: "#2F8CEB",
             memberIds: ["100001", "100002", "100003", "100004", "100005"],
@@ -373,8 +373,8 @@ Item {
         };
         gMap["200002"] = {
             groupId: "200002",
-            name: "答辩准备小组",
-            notice: "软件工程项目二答辩问答模拟、吞吐指标与边界容错核对",
+            name: "电影放映室",
+            notice: "每月一起看两部电影",
             ownerId: "100002",
             avatarColor: "#38A3A5",
             memberIds: ["100001", "100002", "100003"],
@@ -382,8 +382,8 @@ Item {
         };
         gMap["200003"] = {
             groupId: "200003",
-            name: "Qt Quick 界面联调群",
-            notice: "浅蓝白桌面界面定稿、私聊群聊协议字段与视图状态对接",
+            name: "街头摄影",
+            notice: "分享路上的风景",
             ownerId: "100005",
             avatarColor: "#5C7CFA",
             memberIds: ["100002", "100004", "100005", "100006"],
@@ -391,8 +391,8 @@ Item {
         };
         gMap["200004"] = {
             groupId: "200004",
-            name: "弱网压测与可靠性组",
-            notice: "TCP 零窗口隔离、AI 有限队列降级与断线恢复用例",
+            name: "羽毛球搭子",
+            notice: "不定期约球",
             ownerId: "100006",
             avatarColor: "#4D9078",
             memberIds: ["100003", "100005", "100006"],
@@ -405,25 +405,25 @@ Item {
         // 1. 群聊 200001
         mMap["group_200001"] = [
             makeMsg("", "", "", "", "", "time", "", "今天 15:18", 918, "今天 15:18", ""),
-            makeMsg("100003","陈默",uMap["100003"].avatarUrl,"陈","#5C7CFA","human","","15:19",919,"今晚七点在实验室过一遍演示，大家都方便吗？",""),
-            makeMsg("100002","林知夏",uMap["100002"].avatarUrl,"林","#38A3A5","human","","15:19",919,"可以，我带电脑，正好试试两个客户端互发消息。",""),
-            makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","human","","15:20",920,"好，我来准备压测。",""),
-            makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","question","代码审阅","15:20",920,"除了吞吐量，还要记哪些数据？",""),
-            makeMsg("role_cr","代码审阅",Theme.aiAvatarForRole("role_cr"),"AI","#2F8CEB","ai","","15:20",920,"建议记录消息延迟的 P95、P99 和丢失率。再开一次 AI 问答，对比普通聊天的延迟有没有变化。","AI"),
-            makeMsg("100002","林知夏",uMap["100002"].avatarUrl,"林","#38A3A5","human","","15:22",922,"那我负责记录数据，晚上见！","")        ];
+            makeMsg("100003","陈默",uMap["100003"].avatarUrl,"陈","#5C7CFA","human","","15:19",919,"周六去湖边露营吧，有人一起吗？",""),
+            makeMsg("100002","林知夏",uMap["100002"].avatarUrl,"林","#38A3A5","human","","15:19",919,"我去！帐篷和折叠椅我来带。",""),
+            makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","human","","15:20",920,"那我准备吃的。",""),
+            makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","question","小满","15:20",920,"五个人野餐带点什么好？",""),
+            makeMsg("role_cr","小满",Theme.aiAvatarForRole("role_cr"),"AI","#2F8CEB","ai","","15:20",920,"带十个小饭团、一盒切好的水果和一壶柠檬茶吧。记得带冰袋和垃圾袋。","AI"),
+            makeMsg("100002","林知夏",uMap["100002"].avatarUrl,"林","#38A3A5","human","","15:22",922,"好，我再带张野餐垫！","")        ];
 
         // 2. 私聊 100002（林知夏）
         mMap["dm_100002"] = [
             makeMsg("", "", "", "", "", "time", "", "今天 14:35", 875, "今天 14:35", ""),
             makeMsg("100002", "林知夏", uMap["100002"].avatarUrl, "林", "#38A3A5",
                     "human", "", "14:35", 875,
-                    "浩东，今晚还是在上次那个实验室吗？", ""),
+                    "浩东，周六还是在老地方集合吗？", ""),
             makeMsg("100001", "周浩东", uMap["100001"].avatarUrl, "周", "#2F8CEB",
                     "human", "", "14:36", 876,
-                    "对，三楼靠楼梯那间，我提前去开门。", ""),
+                    "对，九点在地铁站南口见。", ""),
             makeMsg("100002", "林知夏", uMap["100002"].avatarUrl, "林", "#38A3A5",
                     "human", "", "14:38", 878,
-                    "好，顺便拉你进联调群，群号 200003。", "")
+                    "好，到时候见！", "")
         ];
 
         // 3. 群聊 200002
@@ -431,13 +431,13 @@ Item {
             makeMsg("", "", "", "", "", "time", "", "今天 14:10", 850, "今天 14:10", ""),
             makeMsg("100002", "林知夏", uMap["100002"].avatarUrl, "林", "#38A3A5",
                     "human", "", "14:10", 850,
-                    "大家可以在群里直接键入 @答辩考官 模拟评委追问。", ""),
+                    "今晚想看一部轻松点的电影。", ""),
             makeMsg("100001", "周浩东", uMap["100001"].avatarUrl, "周", "#2F8CEB",
-                    "question", "答辩考官", "14:11", 851,
-                    "我们的客户端本地保存 AI 角色系统提示词，提问时连同当前问题发给服务端转发调用。", ""),
-            makeMsg("role_examiner", "答辩考官", Theme.aiAvatarForRole("role_examiner"), "考", "#38A3A5",
+                    "question", "阿影", "14:11", 851,
+                    "想看有夏天气息的，有推荐吗？", ""),
+            makeMsg("role_examiner", "阿影", Theme.aiAvatarForRole("role_examiner"), "考", "#38A3A5",
                     "ai", "", "14:11", 851,
-                    "请说明：当同一群聊内多名成员同时触发 `@答辩考官` 请求，服务端如何限制并发上限并向客户端返回明确的非阻塞繁忙提示？", "AI 角色")
+                    "试试《小森林》吧，夏天的田野和冰镇番茄都很治愈。", "AI 角色")
         ];
 
         // 4. 私聊 100003（陈默）
@@ -445,24 +445,24 @@ Item {
             makeMsg("", "", "", "", "", "time", "", "昨天 20:15", 415, "昨天 20:15", ""),
             makeMsg("100003", "陈默", uMap["100003"].avatarUrl, "陈", "#5C7CFA",
                     "human", "", "20:15", 415,
-                    "后端接口准备好后，登录鉴权、号码查询和 WebSocket 消息路由就可以直接绑定到客户端状态层了。", ""),
+                    "上次骑车拍的照片还有吗？", ""),
             makeMsg("100001", "周浩东", uMap["100001"].avatarUrl, "周", "#2F8CEB",
                     "human", "", "20:16", 416,
-                    "明白，界面上所有模拟入口都已经预留好清晰的接口参数与回调信号。", "")
+                    "有呀，晚上整理好发你。", "")
         ];
 
         // 未加入群的初始历史（加入后可见）
         mMap["group_200003"] = [
             makeMsg("", "", "", "", "", "time", "", "今天 13:50", 830, "今天 13:50", ""),
             makeMsg("100005", "许嘉言", uMap["100005"].avatarUrl, "许", "#7965C1",
-                    "human", "", "13:50", 830,
-                    "欢迎加入 Qt Quick 界面联调群（200003），浅蓝白主题和左右气泡间距已更新。", "")
+                    "欢迎分享照片！", "", "13:50", 830,
+                    "欢迎加入 街头摄影（200003），浅蓝白主题和左右气泡间距已更新。", "")
         ];
         mMap["group_200004"] = [
             makeMsg("", "", "", "", "", "time", "", "今天 11:20", 680, "今天 11:20", ""),
             makeMsg("100006", "陆星河", uMap["100006"].avatarUrl, "陆", "#D97959",
                     "human", "", "11:20", 680,
-                    "压测脚本已经同步在仓库 tests 目录，欢迎讨论极端边界场景。", "")
+                    "明天晚上七点，球场见！", "")
         ];
 
         root.messagesMap = mMap;
@@ -986,15 +986,7 @@ Item {
             var qText = root.pendingAiPromptText;
 
             var reply = "";
-            if (rName.indexOf("代码") >= 0) {
-                reply = "针对「" + qText.slice(0, 26) + "」的审阅意见（模拟回复）：建议在会话路由层统一校验纯数字 ID 并以 `std::weak_ptr` 绑定异步回调：\n```C++20\nif (auto session = weakSession.lock()) {\n    session->deliver(frame);\n}\n```";
-            } else if (rName.indexOf("考官") >= 0) {
-                reply = "答辩追问（模拟回复）：针对「" + qText.slice(0, 24) + "」，私聊路由（100001 起）与群聊广播（200001 起）在服务端共用连接表时，锁竞争如何隔离？";
-            } else if (rName.indexOf("译") >= 0) {
-                reply = "[Simulated Translation] " + qText + " — Stateless single-turn prompt dispatch.";
-            } else {
-                reply = "收到向 `@" + rName + "` 发起的提问：「" + qText.slice(0, 30) + "」。当前为客户端本地模拟响应，接入后端后将由服务端转发模型结果。";
-            }
+            reply = "这是离线示例，登录后就能与群里的 AI 对话。"
 
             var tNow = root.nowTimeText();
             var mNow = root.nowEpochMinutes();

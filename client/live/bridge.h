@@ -1,0 +1,109 @@
+#pragma once
+
+// RelayChat V3 文件桥接层（client/live）。
+// 依赖：Qt 6.12 模块 Core + Network（WebSockets）+ Gui（图像缩略）。QWebSocket 连接 ws://127.0.0.1:8090/v2/ws。
+// 职责：账号协议原始帧透传（frame 信号）+ 文件协议（beginFile/partFile/finishFile/readFile）逐块收发。
+// 边界：不接入现有 UI、不改 CMake、不保存密码；下载只落盘、绝不自动执行。网络往返全异步，不阻塞 UI 线程。
+
+#include <QObject>
+#include <QHash>
+#include <QString>
+#include <QUrl>
+#include <QVariant>
+#include <QVariantMap>
+#include <QJsonObject>
+#include <QByteArray>
+#include <QSharedPointer>
+
+class QWebSocket;
+class QImage;
+
+namespace relay {
+
+class Bridge : public QObject
+{
+    Q_OBJECT
+    Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
+
+public:
+    explicit Bridge(QObject *parent = nullptr);
+    ~Bridge() override;
+
+    bool connected() const { return m_connected; }
+
+    // 连接生命周期：open() 连接本机 ws://127.0.0.1:8090/v2/ws，close() 断开。
+    Q_INVOKABLE void open();
+    Q_INVOKABLE void close();
+
+    // 发送账号协议请求 {id,op,...args}，id 自动递增并返回；响应经 frame 信号传出。
+    Q_INVOKABLE QString request(QString op, QVariantMap args);
+
+    // 文件协议：上传/下载均逐块确认（每块原始 24576 字节，base64 传输）。
+    Q_INVOKABLE void upload(QUrl url, QString kind, QString target, bool image);
+    Q_INVOKABLE void download(QVariantMap file, QUrl dest);
+
+    // 本地图像处理。
+    Q_INVOKABLE QString avatar(QUrl url);       // 转小图 JPEG data URL，≤16000 字符
+    Q_INVOKABLE void preview(QVariantMap file); // 下载到临时目录、校验为图片后发 previewReady
+
+signals:
+    void connectedChanged();
+    void frame(QVariantMap msg);      // 收到的所有「非文件协议」原始帧
+    void problem(QString text);       // 错误/异常，中文可显示
+    void progress(QString text);      // 进度提示
+    void previewReady(QUrl url);      // 预览图片已就绪（本地临时文件）
+
+private slots:
+    void onConnected();
+    void onDisconnected();
+    void onTextMessageReceived(const QString &text);
+    void onSocketError();
+
+private:
+    enum class FileJobKind { Upload, Download, Preview };
+
+    struct FileJob
+    {
+        FileJobKind kind = FileJobKind::Upload;
+
+        // upload
+        QString target;
+        QString name;
+        bool image = false;
+        QByteArray data;      // 待上传完整内容（≤8 MiB）
+        qint64 total = 0;
+        int nextIndex = 0;    // 下一块序号（上传为待发送序号，下载为待请求序号）
+        QString fid;
+
+        // download / preview
+        QByteArray acc;       // 已接收内容
+        qint64 expected = 0;  // 目标大小（message.file.size，0 表示未知）
+        QString destPath;     // download 的目标路径
+    };
+
+    QString nextId();
+    bool requireConnected();
+    QString sendFileRequest(const QString &op, const QJsonObject &params,
+                            const QSharedPointer<FileJob> &job);
+    void routeFrame(const QVariantMap &msg);
+    void handleFileResponse(const QSharedPointer<FileJob> &job, const QVariantMap &msg);
+    void sendPart(const QSharedPointer<FileJob> &job);
+    void requestNextBlock(const QSharedPointer<FileJob> &job);
+    void finishDownload(const QSharedPointer<FileJob> &job);
+
+    QString encodeJpegDataUrl(const QImage &image, int quality);
+
+    void setConnected(bool value);
+    void cleanupSocket();
+
+    static bool isFileOp(const QString &op);
+    static QString localPath(const QUrl &url);
+
+    QWebSocket *m_socket = nullptr;
+    bool m_connected = false;
+    bool m_manualClose = false;
+    quint64 m_seq = 0;
+    QHash<QString, QSharedPointer<FileJob>> m_jobs; // 请求 id -> 文件作业
+};
+
+} // namespace relay

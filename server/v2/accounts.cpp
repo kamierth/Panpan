@@ -107,6 +107,10 @@ std::string trim(const std::string& s) {
 
 // 头像必须为 user_01 至 user_06 的资源名。
 bool validAvatar(const std::string& a) {
+    if (a == "default") return true;
+    const std::string prefix="data:image/jpeg;base64,";
+    if (a.size()<=16000 && a.starts_with(prefix) && a.size()>prefix.size() &&
+        a.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",prefix.size())==std::string::npos) return true;
     return a == "user_01" || a == "user_02" || a == "user_03" ||
            a == "user_04" || a == "user_05" || a == "user_06";
 }

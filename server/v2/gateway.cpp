@@ -1,8 +1,8 @@
-// RelayChat 轻聊 V2 —— gateway 分工
+// RelayChat 轻聊 V2/V3 —— gateway 分工
 //
 // 本文件与根 CMakeLists.txt 属于 gateway 分工，独立注册 /v2/ws，保持 /ws 不变。
-// 依赖并行模块 accounts（server/v2/accounts.{h,cpp}）与 chat（server/v2/chat.{h,cpp}），
-// 仅按签名调用，不实现业务：
+// 依赖并行模块 accounts（server/v2/accounts.{h,cpp}）、chat（server/v2/chat.{h,cpp}）、
+// files（server/v2/files.{h,cpp}）、bots（server/v2/bots.{h,cpp}），仅按签名调用，不实现业务：
 //
 //   namespace relay {
 //     void initAccounts(sqlite3*);
@@ -10,27 +10,44 @@
 //     void initChat(sqlite3*);
 //     Json::Value chat(sqlite3*, const std::string& uid, const Json::Value& req,
 //                      std::vector<std::string>& recipients);
+//     void initFiles(sqlite3*);
+//     Json::Value files(sqlite3*, const std::string& uid, const Json::Value& req,
+//                       std::vector<std::string>& recipients);
+//     void attachFiles(sqlite3*, Json::Value& messages);
+//     void initBots(sqlite3*);
+//     Json::Value bots(sqlite3*, const std::string& uid, const Json::Value& req,
+//                      std::vector<std::string>& recipients);
+//     Json::Value botReply(sqlite3*, const std::string& uid, const Json::Value& req,
+//                          const std::string& answer, std::vector<std::string>& recipients);
 //   }
 //
+// AI 依赖 server/ai.hpp 的 ai::submit；其回调在 ai 后台线程触发，gateway 仅把回调
+// 转成任务经同一有界队列回到独占 DB 工作线程，再调用 relay::botReply，绝不跨线程访问 sqlite3*。
+//
 // 并发与生命周期设计：
-//   - gateway 独占一个后台串行工作线程，所有 accounts/chat 调用与 sqlite3* 操作只在此线程
-//     执行，绝不另开线程访问 DB。
+//   - gateway 独占一个后台串行工作线程，所有 accounts/chat/files/bots 调用与 sqlite3* 操作
+//     只在此线程执行，绝不另开线程访问 DB。
 //   - 请求经「有界队列」入队，队满直接回 busy 错误，不阻塞 Drogon 的 IO 线程。
 //   - 在线身份（uid -> 连接集合）仅存内存、绑定当前连接，断线即清除。
-//   - send 提交成功后由工作线程按 recipients 推送 {type:"message"}，按连接去重。
+//   - send / finishFile / askBot 提交成功后由工作线程按 recipients 推送 {type:"message"}，
+//     按连接去重。
 
 #include <drogon/drogon.h>
 #include <drogon/WebSocketController.h>
 #include <json/json.h>
 #include <sqlite3.h>
 
+#include "../ai.hpp"
 #include "accounts.h"
+#include "bots.h"
 #include "chat.h"
+#include "files.h"
 
 #include <atomic>
 #include <condition_variable>
 #include <cstdlib>
 #include <deque>
+#include <functional>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -39,6 +56,7 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -183,11 +201,20 @@ private:
 };
 
 // ---- 任务与有界队列 ----
+// 两种任务共用一条队列，保证 AI 回调与客户端请求在同一个 DB 工作线程上串行处理。
 struct Task {
+    enum class Kind { Request, BotReply } kind = Kind::Request;
+
+    // Request 字段：
     drogon::WebSocketConnectionPtr conn;
     std::string id;
     std::string op;
     Json::Value req;
+
+    // BotReply 字段（AI 回调回到工作线程后使用）：
+    std::string botUid;   // 提问发起方 uid
+    bool botOk = false;   // AI 是否成功
+    std::string answer;   // 成功为回答文本，失败为中文安全提示
 };
 
 class TaskQueue {
@@ -292,6 +319,8 @@ private:
             execSql(db, "PRAGMA foreign_keys=ON;");
             relay::initAccounts(db);
             relay::initChat(db);
+            relay::initFiles(db);
+            relay::initBots(db);
         } catch (const std::exception& e) {
             std::cerr << "[v2 gateway] 数据库初始化失败: " << e.what() << std::endl;
             sqlite3_close(db);
@@ -302,10 +331,15 @@ private:
         worker = std::thread([this] {
             Task t;
             while (queue.pop(t)) {
-                if (db)
-                    process(t);
+                if (!db) {
+                    if (t.kind == Task::Kind::Request)
+                        sendError(t.conn, t.id, t.op, "数据库不可用");
+                    continue;
+                }
+                if (t.kind == Task::Kind::BotReply)
+                    processBotReply(t);
                 else
-                    sendError(t.conn, t.id, t.op, "数据库不可用");
+                    process(t);
             }
         });
     }
@@ -319,8 +353,13 @@ private:
             op == "register" || op == "login" || op == "profile" || op == "user";
         const bool chatOp =
             op == "create" || op == "join" || op == "group" || op == "list" ||
-            op == "send" || op == "history";
-        if (!accountOp && !chatOp) {
+            op == "send" || op == "history" || op == "findGroup";
+        const bool fileOp =
+            op == "beginFile" || op == "partFile" || op == "finishFile" ||
+            op == "readFile";
+        const bool botOp =
+            op == "bots" || op == "addBot" || op == "removeBot" || op == "askBot";
+        if (!accountOp && !chatOp && !fileOp && !botOp) {
             sendError(t.conn, t.id, op, "未知操作");
             return;
         }
@@ -335,8 +374,12 @@ private:
             std::vector<std::string> recipients;
             if (accountOp)
                 data = relay::accounts(db, uid, t.req);
-            else
+            else if (chatOp)
                 data = relay::chat(db, uid, t.req, recipients);
+            else if (fileOp)
+                data = relay::files(db, uid, t.req, recipients);
+            else
+                data = relay::bots(db, uid, t.req, recipients);
 
             // 登录/注册成功后从 data.user.uid 绑定身份到当前连接。
             if ((op == "register" || op == "login") && sess &&
@@ -352,10 +395,34 @@ private:
                 online.add(newUid, t.conn);
             }
 
+            // askBot 特殊处理：提取 prompt 交给 AI、下发前剥离、先广播提问。
+            if (op == "askBot") {
+                handleAskBot(t, uid, data, recipients);
+                return;
+            }
+
+            // history 返回前为 messages 数组补 file 字段。
+            if (op == "history" && data.isMember("messages"))
+                relay::attachFiles(db, data["messages"]);
+
+            if (op == "join" || op == "addBot" || op == "removeBot") {
+                Json::Value lookup;
+                lookup["op"] = "group";
+                lookup["gid"] = t.req["gid"];
+                auto info = relay::chat(db, uid, lookup, recipients);
+                for (const auto& user : info["members"])
+                    recipients.push_back(user["uid"].asString());
+                Json::Value change;
+                change["type"] = "groupChanged";
+                change["gid"] = lookup["gid"];
+                auto payload = jsonStr(change);
+                for (auto& c : online.collect(recipients))
+                    if (c && c != t.conn && c->connected()) c->send(payload);
+            }
             sendOk(t.conn, t.id, op, data);
 
-            // send 提交成功后分发消息推送，含发件人，按连接去重。
-            if (op == "send" && data.isMember("message"))
+            // send / finishFile 提交成功后分发消息推送，含发件人，按连接去重。
+            if ((op == "send" || op == "finishFile") && data.isMember("message"))
                 broadcast(data["message"], recipients);
         } catch (const std::invalid_argument& e) {
             // 业务错误：可直接展示的中文信息。
@@ -363,6 +430,64 @@ private:
         } catch (...) {
             // 其他异常：对外只显示通用错误。
             sendError(t.conn, t.id, op, "服务器内部错误");
+        }
+    }
+
+    // askBot：bots 返回 {message,prompt,botName,botAvatar}，prompt 禁止下发。
+    void handleAskBot(const Task& t, const std::string& uid, const Json::Value& data,
+                      const std::vector<std::string>& recipients) {
+        const std::string prompt = data.isMember("prompt") && data["prompt"].isString()
+                                       ? data["prompt"].asString()
+                                       : std::string();
+        Json::Value resp = data;
+        resp.removeMember("prompt");  // 绝不把 prompt 暴露给客户端。
+
+        sendOk(t.conn, t.id, "askBot", resp);
+
+        // 先广播提问（data.message 为提问消息，含发件人）。
+        if (resp.isMember("message"))
+            broadcast(resp["message"], recipients);
+
+        const std::string text = t.req.isMember("text") && t.req["text"].isString()
+                                     ? t.req["text"].asString()
+                                     : std::string();
+
+        auto conn = t.conn;
+        const std::string id = t.id;
+        const Json::Value req = t.req;
+        bool accepted = ai::submit(prompt, text, [this, conn, id, uid, req](
+            bool ok, std::string answer) {
+            // 在 ai 后台线程触发：仅投递任务，不访问 sqlite3*；由工作线程串行处理。
+            Task bt;
+            bt.kind = Task::Kind::BotReply;
+            bt.conn = conn;
+            bt.id = id;
+            bt.req = req;
+            bt.botUid = uid;
+            bt.botOk = ok;
+            bt.answer = std::move(answer);
+            if (!queue.tryPush(std::move(bt)))
+                sendError(conn, id, "askBot", "服务器繁忙，请稍后重试");
+        });
+        if (!accepted)
+            sendError(conn, t.id, "askBot", "AI 服务不可用或繁忙，请稍后重试");
+    }
+
+    // 工作线程处理 AI 回答：成功调 botReply 写入并广播；失败向发起方返回 error。
+    void processBotReply(const Task& t) {
+        if (!t.botOk) {
+            sendError(t.conn, t.id, "askBot",
+                      t.answer.empty() ? "AI 服务暂时不可用，请稍后重试" : t.answer);
+            return;
+        }
+        try {
+            std::vector<std::string> recipients;
+            Json::Value msg = relay::botReply(db, t.botUid, t.req, t.answer, recipients);
+            broadcast(msg["message"], recipients);
+        } catch (const std::invalid_argument& e) {
+            sendError(t.conn, t.id, "askBot", e.what());
+        } catch (...) {
+            sendError(t.conn, t.id, "askBot", "服务器内部错误");
         }
     }
 
@@ -431,7 +556,11 @@ public:
             return;
         }
 
-        Task t{conn, id, op, root};
+        Task t;
+        t.conn = conn;
+        t.id = id;
+        t.op = op;
+        t.req = root;
         if (!Gateway::get().queue.tryPush(std::move(t)))
             sendError(conn, id, op, "服务器繁忙，请稍后重试");
     }

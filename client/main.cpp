@@ -1,4 +1,5 @@
 #include <QFontDatabase>
+#include "live/bridge.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -38,13 +39,17 @@ int main(int argc, char *argv[])
                                   QStringLiteral("dir"));
     parser.addOption(legacyOpt);
     parser.addOption(captureOpt);
+    parser.addOption(QCommandLineOption("demo","Offline preview"));
     parser.process(app);
 
     ChatClient legacyClient;
     MockChatBackend mockBackend;
     FramelessWindowHelper framelessHelper;
 
+    relay::Bridge bridge;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("wire",&bridge);
+    engine.rootContext()->setContextProperty("demoMode",parser.isSet(captureOpt) || app.arguments().contains("--demo"));
     engine.rootContext()->setContextProperty(QStringLiteral("chat"), &legacyClient);
     engine.rootContext()->setContextProperty(QStringLiteral("mockBackend"), &mockBackend);
     engine.rootContext()->setContextProperty(QStringLiteral("framelessHelper"), &framelessHelper);

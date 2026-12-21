@@ -3,7 +3,7 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import "../theme"
 
-// 输入 @ 呼出的本地 AI 角色选择弹层 —— 支持实时过滤与 ↑/↓/Enter/Esc 键盘操作
+// 输入 @ 呼出的群聊 AI选择弹层 —— 支持实时过滤与 ↑/↓/Enter/Esc 键盘操作
 Popup {
     id: root
     width: 284
@@ -74,7 +74,7 @@ Popup {
             Layout.bottomMargin: 3
             Text {
                 Layout.fillWidth: true
-                text: "选择要 @提问 的本地 AI 角色"
+                text: "选择群里的 AI"
                 color: Theme.textMuted
                 font.family: Theme.fontUI
                 font.pixelSize: 11
@@ -94,7 +94,7 @@ Popup {
             Layout.leftMargin: 8
             Layout.topMargin: 6
             Layout.bottomMargin: 6
-            text: "无匹配角色，可点击下方新建"
+            text: "没找到这个 AI"
             color: Theme.textSecondary
             font.family: Theme.fontUI
             font.pixelSize: 12
@@ -117,19 +117,12 @@ Popup {
                     anchors.rightMargin: 8
                     spacing: 8
 
-                    Rectangle {
-                        Layout.preferredWidth: 26
-                        Layout.preferredHeight: 26
-                        radius: Theme.radiusSm
-                        color: modelData.color ? modelData.color : "#2B5F82"
-                        Text {
-                            anchors.centerIn: parent
-                            text: modelData.avatar ? modelData.avatar : "AI"
-                            color: "#FFFFFF"
-                            font.family: Theme.fontUI
-                            font.pixelSize: 11
-                            font.weight: Font.DemiBold
-                        }
+                    AvatarItem {
+                        Layout.preferredWidth: 30
+                        Layout.preferredHeight: 30
+                        circle: true
+                        source: modelData.avatarUrl || Theme.defaultPhoto
+                        maskColor: isCur ? Theme.accentSoftBg : Theme.cardSurface
                     }
 
                     ColumnLayout {
@@ -193,7 +186,7 @@ Popup {
                 LucideIcon { width: 13; height: 13; name: "sliders"; iconColor: Theme.textSecondary }
                 Text {
                     Layout.fillWidth: true
-                    text: "管理本地 AI 角色…"
+                    text: "查看群聊资料"
                     color: Theme.textSecondary
                     font.family: Theme.fontUI
                     font.pixelSize: 12

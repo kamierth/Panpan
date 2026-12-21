@@ -41,31 +41,31 @@ void MockChatBackend::loadDefaultRoles()
 
     m_roles.append(makeRole(
         QStringLiteral("role_cr"),
-        QStringLiteral("代码审阅"),
-        QStringLiteral("CR"),
+        QStringLiteral("小满"),
+        QStringLiteral("满"),
         QStringLiteral("#2B5F82"),
-        QStringLiteral("你是资深 C++20 与网络并发工程师。审阅代码时只指出生命周期、锁粒度与异常安全隐患，优先给出精简可编译代码，不讲客套话。")
+        QStringLiteral("你是热爱生活的朋友，提供简短实用的日常建议。")
     ));
     m_roles.append(makeRole(
         QStringLiteral("role_examiner"),
-        QStringLiteral("答辩考官"),
-        QStringLiteral("考"),
+        QStringLiteral("阿影"),
+        QStringLiteral("影"),
         QStringLiteral("#3D6B58"),
-        QStringLiteral("你担任软件工程课程答辩评委。针对陈述只追问一个关于吞吐指标、端到端延迟或异常边界的关键问题，不直接给答案。")
+        QStringLiteral("根据心情推荐电影，不剧透。")
     ));
     m_roles.append(makeRole(
         QStringLiteral("role_trans"),
         QStringLiteral("中英互译"),
         QStringLiteral("译"),
         QStringLiteral("#64577A"),
-        QStringLiteral("你是技术文档翻译助手：中文译为地道英文，英文译为准确中文，只输出译文正文，保留专有名词与代码标识符。")
+        QStringLiteral("中文译成英文，英文译成中文。")
     ));
     m_roles.append(makeRole(
         QStringLiteral("role_arch"),
-        QStringLiteral("架构顾问"),
-        QStringLiteral("架"),
+        QStringLiteral("旅行搭子"),
+        QStringLiteral("旅"),
         QStringLiteral("#7A5E42"),
-        QStringLiteral("聚焦分布式与桌面软件分层解耦，分析方案权衡点，控制在三点以内。")
+        QStringLiteral("分享当地美食，帮忙规划旅行。")
     ));
 }
 

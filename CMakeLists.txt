@@ -5,7 +5,8 @@
 #   - V2 账号聊天 /v2/ws：server/v2/gateway.cpp（gateway 分工）
 #     + server/v2/accounts.{h,cpp}（accounts 分工）
 #     + server/v2/chat.{h,cpp}（chat 分工）
-# gateway 只负责纳入编译与链接；accounts/chat 源文件由各自分工并行写入。
+#   - V3 增量：server/v2/files.{h,cpp}（files 分工）、server/v2/bots.{h,cpp}（bots 分工）
+# gateway 只负责纳入编译与链接；accounts/chat/files/bots 源文件由各自分工并行写入。
 
 cmake_minimum_required(VERSION 3.16)
 
@@ -39,6 +40,8 @@ add_executable(relaychat
     server/ai.cpp
     server/v2/accounts.cpp
     server/v2/chat.cpp
+    server/v2/files.cpp
+    server/v2/bots.cpp
     server/v2/gateway.cpp
 )
 
