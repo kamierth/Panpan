@@ -57,7 +57,20 @@ async def main():
         bid = (await a.call("addBot", gid=group, **bot))["bots"][0]["bid"]
         await b.expect_error("botAvatar", gid=group, bid=bid, avatar="default")
         await a.call("botAvatar", gid=group, bid=bid, avatar="default")
-        print("PASS group bot ownership")
+        assert private["bots"][0]["displayName"] == bot["name"]
+        both = (await a.call("addBot",gid=group,**bot))["bots"]
+        assert [x["displayName"] for x in both] == ["#1 小鱼","#2 小鱼"]
+        await a.call("removeBot",gid=group,bid=bid)
+        again = (await a.call("addBot",gid=group,**bot))["bots"]
+        assert [x["displayName"] for x in again] == ["#2 小鱼","#3 小鱼"]
+        if "--live" in sys.argv:
+            target = again[1]["bid"]
+            await b.call("askBot",gid=group,bid=target,text="回复你好")
+            reply = await b.wait_message(lambda m:m["from"]=="-"+target, timeout=70)
+            assert reply["message"]["name"]=="#3 小鱼"
+            history=(await b.call("history",kind="group",target=group))["messages"]
+            assert history[-2]["text"].startswith("@#3 小鱼 ") and history[-1]["name"]=="#3 小鱼"
+        print("PASS group bot ownership and persistent numbering")
 
 
 if __name__ == "__main__":

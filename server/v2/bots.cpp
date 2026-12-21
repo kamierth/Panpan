@@ -252,12 +252,13 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
   if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员");
 
   Json::Value arr(Json::arrayValue);
-  Stmt st(db, "SELECT bid, name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM bots WHERE gid = ? ORDER BY bid");
+  Stmt st(db, "SELECT bid, name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek'), display_name FROM named_bots bots WHERE gid = ? ORDER BY bid");
   st.bindInt64(1, gid);
   while (st.step()) {
     Json::Value b;
     b["bid"] = std::to_string(st.colInt64(0));
     b["name"] = st.colText(1);
+    b["displayName"] = st.colText(4);
     b["avatar"] = st.colText(2);
     b["provider"] = st.colText(3);
     arr.append(std::move(b));
@@ -421,7 +422,7 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
 
   std::string name, avatar, prompt, cid;
   {
-    Stmt st(db, "SELECT name, avatar, prompt, cid FROM bots WHERE gid = ? AND bid = ?");
+    Stmt st(db, "SELECT display_name, avatar, prompt, cid FROM named_bots WHERE gid = ? AND bid = ?");
     st.bindInt64(1, gid);
     st.bindInt64(2, bid);
     if (!st.step()) throw std::invalid_argument("机器人不存在");
@@ -467,6 +468,15 @@ void initBots(sqlite3* db) {
       "cid TEXT NOT NULL DEFAULT ''"
       ");",
       "CREATE INDEX IF NOT EXISTS idx_bots_gid ON bots(gid);",
+      // Keep retired numbers reserved so older mentions never refer to a new bot.
+      "CREATE TABLE IF NOT EXISTS bot_numbers(bid INTEGER PRIMARY KEY,gid INTEGER NOT NULL,num INTEGER NOT NULL,UNIQUE(gid,num));",
+      "INSERT OR IGNORE INTO bot_numbers(bid,gid,num) SELECT bid,gid,row_number() OVER(PARTITION BY gid ORDER BY bid) "
+      "FROM bots WHERE gid IN (SELECT gid FROM groups WHERE private_ai=0);",
+      "CREATE TRIGGER IF NOT EXISTS number_group_bot AFTER INSERT ON bots "
+      "WHEN (SELECT private_ai FROM groups WHERE gid=new.gid)=0 BEGIN "
+      "INSERT INTO bot_numbers(bid,gid,num) SELECT new.bid,new.gid,COALESCE(MAX(num),0)+1 FROM bot_numbers WHERE gid=new.gid; END;",
+      "CREATE VIEW IF NOT EXISTS named_bots AS SELECT b.*,CASE WHEN n.num IS NULL THEN b.name "
+      "ELSE '#' || n.num || ' ' || b.name END AS display_name FROM bots b LEFT JOIN bot_numbers n ON n.bid=b.bid;",
       nullptr};
 
   for (int i = 0; sqls[i]; ++i) {
@@ -520,7 +530,7 @@ Json::Value botReply(sqlite3* db, const std::string& uid, const Json::Value& req
 
   std::string name, avatar;
   {
-    Stmt st(db, "SELECT name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM bots WHERE gid = ? AND bid = ?");
+    Stmt st(db, "SELECT display_name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE gid = ? AND bid = ?");
     st.bindInt64(1, gid);
     st.bindInt64(2, bid);
     if (!st.step()) throw std::invalid_argument("机器人不存在");

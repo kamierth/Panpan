@@ -41,7 +41,7 @@ Item {
             sessions=sessions.slice()
         }
         if(sid!==activeSessionId)return
-        bots=list.map(b=>({id:b.bid,name:b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0"}))
+        bots=list.map(b=>({id:b.bid,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0"}))
         for(let b of bots)updateFaces("-"+b.id,b.name,b.avatarUrl)
     }
     property string notice: ""

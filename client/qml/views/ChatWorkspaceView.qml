@@ -16,7 +16,7 @@ Rectangle {
     property var savedConfigs:demoMode?[]:store.configs
     readonly property var sites:["https://platform.deepseek.com/api_keys","https://platform.openai.com/api-keys","https://aistudio.google.com/apikey","https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"]
     readonly property var providers:["deepseek","openai","gemini","doubao"]
-    readonly property var efforts:provider.currentIndex===0?["default","none","high","max"]:["default","low","medium","high"]
+    readonly property var efforts:provider.currentIndex===0?["default","none","low","high","max"]:["default","low","medium","high"]
     function fillPreset(){
         let i=provider.currentIndex
         cfgName.text=provider.currentText
@@ -280,7 +280,7 @@ Rectangle {
         onAskChosen:composer.insertAiFollowup(root.selectedText)
     }
     property bool numberQuery: /^[0-9]+$/.test(search.text.trim())
-    property var botList: !root.group?[]:demoMode?backend.roles.map(r=>Object.assign({},r,{isBot:true,avatarUrl:Theme.aiAvatarForRole(r.id)})):store.bots
+    property var botList: !root.group?[]:demoMode?backend.roles.map((r,i)=>Object.assign({},r,{name:"#"+(i+1)+" "+r.name,isBot:true,avatarUrl:Theme.aiAvatarForRole(r.id)})):store.bots
     property bool owner: group && current.ownerId===store.currentUserId
     property var person: null
     property string previousPanel: ""
@@ -423,11 +423,30 @@ Rectangle {
                         Field {id:modelId;placeholderText:"填写服务商支持的模型 ID"}
                         RowLayout {
                             visible:provider.currentIndex===0
-                            Action {secondary:true;text:"Flash";onClicked:modelId.text="deepseek-flash"}
-                            Action {secondary:true;text:"Pro";onClicked:modelId.text="deepseek-v4-pro"}
+                            Repeater {
+                                model:["Flash","Pro"]
+                                Button {
+                                    id:preset
+                                    Layout.fillWidth:true;Layout.preferredWidth:1;implicitHeight:34
+                                    readonly property string modelKey:index===0?"deepseek-flash":"deepseek-v4-pro"
+                                    readonly property bool selected:modelId.text.trim()===modelKey || (index===0 && modelId.text.trim()==="deepseek-v4-flash")
+                                    onClicked:modelId.text=modelKey
+                                    background:Rectangle {
+                                        radius:8
+                                        color:preset.selected?Theme.activeSurface:preset.hovered?Theme.hoverSurface:Theme.cardSurface
+                                        border.color:preset.selected?Theme.accent:Theme.borderControl
+                                    }
+                                    contentItem:LabelText {
+                                        text:modelData;horizontalAlignment:Text.AlignHCenter
+                                        color:preset.selected?Theme.accent:Theme.textSecondary
+                                        font.weight:preset.selected?Font.DemiBold:Font.Normal
+                                        LucideIcon {visible:preset.selected;name:"check";iconColor:Theme.accent;anchors.right:parent.right;anchors.verticalCenter:parent.verticalCenter;width:15;height:15}
+                                    }
+                                }
+                            }
                         }
-                        LabelText {text:"思考程度"}
-                        Choice {id:effort;Layout.fillWidth:true;model:provider.currentIndex===3?["模型默认"]:provider.currentIndex===0?["模型默认","关闭","高","最高"]:["模型默认","低","中","高"]}
+                        LabelText {text:"回答模式"}
+                        Choice {id:effort;Layout.fillWidth:true;model:provider.currentIndex===3?["模型默认"]:provider.currentIndex===0?["模型默认","直接回答","轻度思考","深度思考","最高强度思考"]:["模型默认","轻度思考","中等思考","深度思考"]}
                         Field {id:secret;onTextChanged:root.testResult="";echoMode:TextInput.Password;placeholderText:saved.currentIndex>0?"API Key（留空则保留）":"API Key";selectByMouse:true}
                         LabelText {text:"测试会调用一次模型，可能产生费用。群成员使用该 AI 时，调用费用由配置所有者承担。";Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary}
                         LabelText {visible:!!root.testResult;text:root.testResult;color:root.testPassed?Theme.accent:Theme.statusDanger;Layout.fillWidth:true;wrapMode:Text.Wrap}
