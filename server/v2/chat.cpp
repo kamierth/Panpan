@@ -1,0 +1,498 @@
+// RelayChat 轻聊 V2 —— chat 分工文件
+// 仅实现 server/v2/chat.h 中的 relay::initChat / relay::chat。
+//
+// 设计要点（对应 V2.md 的 chat 分工）：
+//   * namespace relay；用户信息一律经 accounts.h 的 getUser 获取，不直接读 users 表。
+//   * 表：groups(gid AUTOINCREMENT，自 200001 起)、group_members、
+//     messages(mid 全局递增数字字符串)。uid/gid/mid 均为十进制字符串。
+//   * create/join/send 走事务；查询走索引与参数绑定。
+//   * 业务错误抛 std::invalid_argument(中文)，数据库等异常抛 std::runtime_error。
+//   * 本模块运行于 gateway 独占的后台串行线程，不自行开线程。
+
+#include "chat.h"
+
+#include "accounts.h"
+
+#include <json/json.h>
+#include <sqlite3.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace relay {
+namespace {
+
+constexpr int kNameMaxLen = 24;
+constexpr int kTextMaxLen = 2000;
+constexpr int kHistoryDefault = 50;
+
+std::int64_t nowMs() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+bool isDigits(const std::string& s) {
+  if (s.empty()) return false;
+  for (char c : s)
+    if (c < '0' || c > '9') return false;
+  return true;
+}
+
+sqlite3_int64 parseId(const std::string& s) {
+  if (!isDigits(s)) throw std::invalid_argument("参数格式错误");
+  try {
+    return std::stoll(s);
+  } catch (...) {
+    throw std::invalid_argument("参数格式错误");
+  }
+}
+
+// 返回 UTF-8 码点个数；非法 UTF-8 返回 -1。
+int utf8Len(const std::string& s) {
+  int n = 0;
+  const std::size_t len = s.size();
+  std::size_t i = 0;
+  while (i < len) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    if (c < 0x80) {
+      i += 1;
+    } else if ((c & 0xE0) == 0xC0) {
+      if (i + 1 >= len) return -1;
+      if ((static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80) return -1;
+      if (c < 0xC2) return -1;
+      i += 2;
+    } else if ((c & 0xF0) == 0xE0) {
+      if (i + 2 >= len) return -1;
+      if ((static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80) return -1;
+      if ((static_cast<unsigned char>(s[i + 2]) & 0xC0) != 0x80) return -1;
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      if (c == 0xE0 && c1 < 0xA0) return -1;
+      if (c == 0xED && c1 >= 0xA0) return -1;
+      i += 3;
+    } else if ((c & 0xF8) == 0xF0) {
+      if (i + 3 >= len) return -1;
+      for (int k = 1; k <= 3; ++k)
+        if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return -1;
+      const unsigned char c1 = static_cast<unsigned char>(s[i + 1]);
+      if (c == 0xF0 && c1 < 0x90) return -1;
+      if (c == 0xF4 && c1 >= 0x90) return -1;
+      i += 4;
+    } else {
+      return -1;
+    }
+    ++n;
+  }
+  return n;
+}
+
+// 去两端空白：ASCII 空白 + 全角空格 U+3000（UTF-8 E3 80 80）。
+std::string trim(const std::string& s) {
+  std::size_t b = 0, e = s.size();
+  auto asciiWs = [](unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+  };
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    while (b < e && asciiWs(static_cast<unsigned char>(s[b]))) { ++b; changed = true; }
+    while (e > b && asciiWs(static_cast<unsigned char>(s[e - 1]))) { --e; changed = true; }
+    if (e - b >= 3 && static_cast<unsigned char>(s[b]) == 0xE3 &&
+        static_cast<unsigned char>(s[b + 1]) == 0x80 &&
+        static_cast<unsigned char>(s[b + 2]) == 0x80) {
+      b += 3; changed = true;
+    }
+    if (e - b >= 3 && static_cast<unsigned char>(s[e - 3]) == 0xE3 &&
+        static_cast<unsigned char>(s[e - 2]) == 0x80 &&
+        static_cast<unsigned char>(s[e - 1]) == 0x80) {
+      e -= 3; changed = true;
+    }
+  }
+  return s.substr(b, e - b);
+}
+
+// ---------- SQLite 工具 ----------
+
+struct Stmt {
+  sqlite3_stmt* p = nullptr;
+
+  Stmt(sqlite3* db, const char* sql) {
+    if (sqlite3_prepare_v2(db, sql, -1, &p, nullptr) != SQLITE_OK) {
+      if (p) { sqlite3_finalize(p); p = nullptr; }
+      throw std::runtime_error("数据库错误");
+    }
+  }
+  ~Stmt() { if (p) sqlite3_finalize(p); }
+  Stmt(const Stmt&) = delete;
+  Stmt& operator=(const Stmt&) = delete;
+
+  void bindText(int i, const std::string& v) {
+    sqlite3_bind_text(p, i, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT);
+  }
+  void bindInt64(int i, sqlite3_int64 v) { sqlite3_bind_int64(p, i, v); }
+  bool step() { return sqlite3_step(p) == SQLITE_ROW; }
+  void exec() {
+    int rc = sqlite3_step(p);
+    if (rc != SQLITE_DONE && rc != SQLITE_ROW)
+      throw std::runtime_error("数据库错误");
+  }
+  std::string colText(int i) {
+    const unsigned char* t = sqlite3_column_text(p, i);
+    return t ? reinterpret_cast<const char*>(t) : "";
+  }
+  sqlite3_int64 colInt64(int i) { return sqlite3_column_int64(p, i); }
+};
+
+struct Tx {
+  sqlite3* db;
+  bool done = false;
+
+  explicit Tx(sqlite3* d) : db(d) {
+    char* err = nullptr;
+    if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, &err) != SQLITE_OK) {
+      std::string m = err ? err : "开启事务失败";
+      sqlite3_free(err);
+      throw std::runtime_error(m);
+    }
+  }
+  ~Tx() {
+    if (!done) {
+      char* err = nullptr;
+      sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, &err);
+      sqlite3_free(err);
+    }
+  }
+  void commit() {
+    if (done) return;
+    char* err = nullptr;
+    if (sqlite3_exec(db, "COMMIT", nullptr, nullptr, &err) != SQLITE_OK) {
+      std::string m = err ? err : "提交事务失败";
+      sqlite3_free(err);
+      throw std::runtime_error(m);
+    }
+    done = true;
+  }
+};
+
+// ---------- 内部查询 ----------
+
+Json::Value getGroup(sqlite3* db, sqlite3_int64 gid) {
+  Stmt st(db, "SELECT gid, name, owner FROM groups WHERE gid = ?");
+  st.bindInt64(1, gid);
+  if (!st.step()) throw std::invalid_argument("群不存在");
+  Json::Value g;
+  g["gid"] = std::to_string(st.colInt64(0));
+  g["name"] = st.colText(1);
+  g["owner"] = std::to_string(st.colInt64(2));
+  return g;
+}
+
+bool isMember(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 uid) {
+  Stmt st(db, "SELECT 1 FROM group_members WHERE gid = ? AND uid = ?");
+  st.bindInt64(1, gid);
+  st.bindInt64(2, uid);
+  return st.step();
+}
+
+// 成员列表：只取 uid，逐个经 accounts 的 getUser 还原 User，避免直接读 users 表。
+Json::Value membersOf(sqlite3* db, sqlite3_int64 gid) {
+  std::vector<std::string> uids;
+  {
+    Stmt st(db, "SELECT uid FROM group_members WHERE gid = ? ORDER BY uid");
+    st.bindInt64(1, gid);
+    while (st.step()) uids.push_back(std::to_string(st.colInt64(0)));
+  }
+  Json::Value arr(Json::arrayValue);
+  for (const auto& u : uids) arr.append(getUser(db, u));
+  return arr;
+}
+
+Json::Value rowToMessage(Stmt& st) {
+  Json::Value m;
+  m["mid"] = std::to_string(st.colInt64(0));
+  m["kind"] = st.colText(1);
+  m["target"] = std::to_string(st.colInt64(2));
+  m["from"] = std::to_string(st.colInt64(3));
+  m["name"] = st.colText(4);
+  m["avatar"] = st.colText(5);
+  m["text"] = st.colText(6);
+  m["ts"] = static_cast<Json::Int64>(st.colInt64(7));
+  return m;
+}
+
+// ---------- 各操作 ----------
+
+Json::Value opCreate(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  std::string name = trim(req.get("name", "").asString());
+  int len = utf8Len(name);
+  if (len < 1 || len > kNameMaxLen)
+    throw std::invalid_argument("群名称需为 1-24 字符");
+
+  sqlite3_int64 me = parseId(uid);
+  sqlite3_int64 gid = 0;
+  {
+    Tx tx(db);
+    {
+      Stmt ins(db, "INSERT INTO groups(name, owner) VALUES(?, ?)");
+      ins.bindText(1, name);
+      ins.bindInt64(2, me);
+      ins.exec();
+      gid = sqlite3_last_insert_rowid(db);
+    }
+    {
+      Stmt ins(db, "INSERT OR IGNORE INTO group_members(gid, uid) VALUES(?, ?)");
+      ins.bindInt64(1, gid);
+      ins.bindInt64(2, me);
+      ins.exec();
+    }
+    tx.commit();
+  }
+
+  Json::Value g;
+  g["gid"] = std::to_string(gid);
+  g["name"] = name;
+  g["owner"] = uid;
+  Json::Value out;
+  out["group"] = g;
+  return out;
+}
+
+Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  sqlite3_int64 me = parseId(uid);
+  sqlite3_int64 gid = parseId(req.get("gid", "").asString());
+  Json::Value g = getGroup(db, gid);  // 不存在抛业务错误
+  {
+    Tx tx(db);
+    Stmt ins(db, "INSERT OR IGNORE INTO group_members(gid, uid) VALUES(?, ?)");
+    ins.bindInt64(1, gid);
+    ins.bindInt64(2, me);
+    ins.exec();
+    tx.commit();
+  }
+  Json::Value out;
+  out["group"] = g;
+  return out;
+}
+
+Json::Value opGroup(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  sqlite3_int64 me = parseId(uid);
+  sqlite3_int64 gid = parseId(req.get("gid", "").asString());
+  if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员");
+  Json::Value out;
+  out["group"] = getGroup(db, gid);
+  out["members"] = membersOf(db, gid);
+  return out;
+}
+
+Json::Value opList(sqlite3* db, const std::string& uid) {
+  sqlite3_int64 me = parseId(uid);
+
+  Json::Value groups(Json::arrayValue);
+  {
+    Stmt st(db, "SELECT gid FROM group_members WHERE uid = ? ORDER BY gid");
+    st.bindInt64(1, me);
+    while (st.step()) groups.append(getGroup(db, st.colInt64(0)));
+  }
+
+  Json::Value peers(Json::arrayValue);
+  std::vector<std::string> peerUids;
+  {
+    Stmt st(db,
+            "SELECT DISTINCT CASE WHEN sender = ? THEN target ELSE sender END "
+            "FROM messages WHERE kind = 'dm' AND (sender = ? OR target = ?) ORDER BY 1");
+    st.bindInt64(1, me);
+    st.bindInt64(2, me);
+    st.bindInt64(3, me);
+    while (st.step()) peerUids.push_back(std::to_string(st.colInt64(0)));
+  }
+  for (const auto& u : peerUids) peers.append(getUser(db, u));
+
+  Json::Value out;
+  out["groups"] = groups;
+  out["peers"] = peers;
+  return out;
+}
+
+Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
+                   std::vector<std::string>& recipients) {
+  const std::string kind = req.get("kind", "").asString();
+  const std::string targetStr = req.get("target", "").asString();
+  const std::string text = req.get("text", "").asString();
+
+  if (kind != "dm" && kind != "group")
+    throw std::invalid_argument("kind 必须为 dm 或 group");
+  int len = utf8Len(text);
+  if (len < 1 || len > kTextMaxLen)
+    throw std::invalid_argument("消息长度需为 1-2000 字符");
+
+  sqlite3_int64 me = parseId(uid);
+  sqlite3_int64 target = parseId(targetStr);
+  const std::string targetCanon = std::to_string(target);
+
+  Json::Value meUser = getUser(db, uid);
+  const std::string senderName = meUser.get("name", "").asString();
+  const std::string senderAvatar = meUser.get("avatar", "").asString();
+
+  std::vector<std::string> tos;
+  if (kind == "dm") {
+    if (target == me) throw std::invalid_argument("不能向自己发信");
+    getUser(db, targetCanon);  // 校验对方存在，不存在抛业务错误
+    tos.push_back(uid);
+    tos.push_back(targetCanon);
+  } else {
+    if (!isMember(db, target, me)) throw std::invalid_argument("非群成员，无法发言");
+    Stmt st(db, "SELECT uid FROM group_members WHERE gid = ? ORDER BY uid");
+    st.bindInt64(1, target);
+    while (st.step()) tos.push_back(std::to_string(st.colInt64(0)));
+  }
+
+  const std::int64_t ts = nowMs();
+  sqlite3_int64 mid = 0;
+  {
+    Tx tx(db);
+    Stmt ins(db,
+             "INSERT INTO messages(kind, target, sender, name, avatar, text, ts) "
+             "VALUES(?, ?, ?, ?, ?, ?, ?)");
+    ins.bindText(1, kind);
+    ins.bindInt64(2, target);
+    ins.bindInt64(3, me);
+    ins.bindText(4, senderName);
+    ins.bindText(5, senderAvatar);
+    ins.bindText(6, text);
+    ins.bindInt64(7, ts);
+    ins.exec();
+    mid = sqlite3_last_insert_rowid(db);
+    tx.commit();
+  }
+
+  recipients = std::move(tos);
+
+  Json::Value message;
+  message["mid"] = std::to_string(mid);
+  message["kind"] = kind;
+  message["target"] = targetCanon;
+  message["from"] = uid;
+  message["name"] = senderName;
+  message["avatar"] = senderAvatar;
+  message["text"] = text;
+  message["ts"] = static_cast<Json::Int64>(ts);
+
+  Json::Value out;
+  out["message"] = message;
+  return out;
+}
+
+Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  const std::string kind = req.get("kind", "").asString();
+  const std::string targetStr = req.get("target", "").asString();
+
+  if (kind != "dm" && kind != "group")
+    throw std::invalid_argument("kind 必须为 dm 或 group");
+
+  sqlite3_int64 me = parseId(uid);
+  sqlite3_int64 target = parseId(targetStr);
+
+  bool hasBefore = req.isMember("before");
+  sqlite3_int64 before = 0;
+  if (hasBefore) {
+    const std::string b = req.get("before", "").asString();
+    if (!isDigits(b)) throw std::invalid_argument("before 格式错误");
+    before = parseId(b);
+  }
+
+  std::string sql =
+      "SELECT mid, kind, target, sender, name, avatar, text, ts FROM messages WHERE ";
+  if (kind == "dm") {
+    sql += "kind = 'dm' AND ((sender = ? AND target = ?) OR (sender = ? AND target = ?))";
+  } else {
+    if (!isMember(db, target, me)) throw std::invalid_argument("非群成员，无法查看");
+    sql += "kind = 'group' AND target = ?";
+  }
+  if (hasBefore) sql += " AND mid < ?";
+  sql += " ORDER BY mid DESC LIMIT ?";
+
+  Stmt st(db, sql.c_str());
+  int idx = 1;
+  if (kind == "dm") {
+    st.bindInt64(idx++, me);
+    st.bindInt64(idx++, target);
+    st.bindInt64(idx++, target);
+    st.bindInt64(idx++, me);
+  } else {
+    st.bindInt64(idx++, target);
+  }
+  if (hasBefore) st.bindInt64(idx++, before);
+  st.bindInt64(idx++, kHistoryDefault);
+
+  std::vector<Json::Value> msgs;
+  while (st.step()) msgs.push_back(rowToMessage(st));
+  std::reverse(msgs.begin(), msgs.end());  // 最近 50 条，正序返回
+
+  Json::Value arr(Json::arrayValue);
+  for (auto& m : msgs) arr.append(std::move(m));
+
+  Json::Value out;
+  out["messages"] = arr;
+  return out;
+}
+
+}  // namespace
+
+void initChat(sqlite3* db) {
+  const char* sqls[] = {
+      "CREATE TABLE IF NOT EXISTS groups ("
+      "gid INTEGER PRIMARY KEY AUTOINCREMENT,"
+      "name TEXT NOT NULL,"
+      "owner INTEGER NOT NULL"
+      ");",
+      "CREATE TABLE IF NOT EXISTS group_members ("
+      "gid INTEGER NOT NULL,"
+      "uid INTEGER NOT NULL,"
+      "PRIMARY KEY (gid, uid)"
+      ");",
+      "CREATE INDEX IF NOT EXISTS idx_members_uid ON group_members(uid);",
+      "CREATE TABLE IF NOT EXISTS messages ("
+      "mid INTEGER PRIMARY KEY AUTOINCREMENT,"
+      "kind TEXT NOT NULL,"
+      "target INTEGER NOT NULL,"
+      "sender INTEGER NOT NULL,"
+      "name TEXT NOT NULL,"
+      "avatar TEXT NOT NULL,"
+      "text TEXT NOT NULL,"
+      "ts INTEGER NOT NULL"
+      ");",
+      "CREATE INDEX IF NOT EXISTS idx_msg_target ON messages(kind, target, mid);",
+      "CREATE INDEX IF NOT EXISTS idx_msg_sender ON messages(kind, sender, target, mid);",
+      "CREATE INDEX IF NOT EXISTS idx_msg_target_sender "
+      "ON messages(kind, target, sender, mid);",
+      "INSERT OR IGNORE INTO sqlite_sequence(name, seq) VALUES('groups', 200000);",
+      nullptr};
+
+  for (int i = 0; sqls[i]; ++i) {
+    char* err = nullptr;
+    if (sqlite3_exec(db, sqls[i], nullptr, nullptr, &err) != SQLITE_OK) {
+      std::string m = err ? err : "初始化聊天模块失败";
+      sqlite3_free(err);
+      throw std::runtime_error(m);
+    }
+  }
+}
+
+Json::Value chat(sqlite3* db, const std::string& uid,
+                 const Json::Value& req, std::vector<std::string>& recipients) {
+  recipients.clear();
+  const std::string op = req.get("op", "").asString();
+  if (op == "create") return opCreate(db, uid, req);
+  if (op == "join") return opJoin(db, uid, req);
+  if (op == "group") return opGroup(db, uid, req);
+  if (op == "list") return opList(db, uid);
+  if (op == "send") return opSend(db, uid, req, recipients);
+  if (op == "history") return opHistory(db, uid, req);
+  throw std::invalid_argument("未知操作");
+}
+
+}  // namespace relay
