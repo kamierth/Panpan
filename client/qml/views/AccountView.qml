@@ -13,9 +13,10 @@ Rectangle {
         if(!wire.connected){wire.open();return}
         if(!identity.text.trim()||!pwd.text){store.notice="请填写完整";return}
         if(signup && pwd.length<8){store.notice="密码至少 8 位";return}
+        if(signup && pwd.text!==confirm.text){store.notice="两次输入的密码不一致";return}
         store.auth(signup?"register":"login",signup?{name:identity.text.trim(),password:pwd.text,avatar:"default"}:{uid:identity.text.trim(),password:pwd.text})
     }
-    onVisibleChanged:{pwd.clear();signup=false;identity.text=store.currentUserId}
+    onVisibleChanged:{pwd.clear();confirm.clear();signup=false;identity.text=store.currentUserId}
     ColumnLayout {
         anchors.centerIn:parent;width:308;spacing:16
         AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitHeight:72;implicitWidth:72;source:Theme.defaultPhoto;circle:true;maskColor:page.color}
@@ -30,6 +31,12 @@ Rectangle {
             id:pwd;Layout.fillWidth:true;implicitHeight:44;leftPadding:14
             placeholderText:signup?"设置密码，至少 8 位":"密码";echoMode:TextInput.Password;color:Theme.textPrimary;placeholderTextColor:Theme.textMuted
             background:Rectangle {radius:11;color:Theme.cardSurface;border.color:pwd.activeFocus?Theme.accent:Theme.borderControl}
+            onAccepted:signup?confirm.forceActiveFocus():page.submit()
+        }
+        TextField {
+            id:confirm;visible:signup;Layout.fillWidth:true;implicitHeight:44;leftPadding:14
+            placeholderText:"再次输入密码";echoMode:TextInput.Password;color:Theme.textPrimary;placeholderTextColor:Theme.textMuted
+            background:Rectangle {radius:11;color:Theme.cardSurface;border.color:confirm.activeFocus?Theme.accent:Theme.borderControl}
             onAccepted:page.submit()
         }
         Label {visible:!!text;text:store.notice||(!wire.connected?"未连接到本机服务":"");color:Theme.statusDanger;wrapMode:Text.Wrap;Layout.fillWidth:true;textFormat:Text.PlainText}
@@ -38,6 +45,6 @@ Rectangle {
             background:Rectangle {radius:11;color:go.hovered?Theme.accentHover:Theme.accent}
             contentItem:Label {text:!wire.connected?"重新连接":signup?"注册并获取个人号码":"登录";color:"white";horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
         }
-        ToolButton {Layout.alignment:Qt.AlignHCenter;text:signup?"已有账号，去登录":"注册新账号";palette.buttonText:Theme.accent;onClicked:{signup=!signup;identity.clear();pwd.clear();store.notice="";identity.forceActiveFocus()}}
+        ToolButton {Layout.alignment:Qt.AlignHCenter;text:signup?"已有账号，去登录":"注册新账号";palette.buttonText:Theme.accent;onClicked:{signup=!signup;identity.clear();pwd.clear();confirm.clear();store.notice="";identity.forceActiveFocus()}}
     }
 }

@@ -80,6 +80,9 @@ int main(int argc, char *argv[])
         };
 
         const QList<CaptureCase> cases = {
+            {QStringLiteral("config"),QStringLiteral("14_model.png")},
+            {QStringLiteral("bot"),QStringLiteral("15_bot.png")},
+            {QStringLiteral("menu"),QStringLiteral("16_menu.png")},
             {QStringLiteral("chat_main"),             QStringLiteral("01_chat_main.png")},
             {QStringLiteral("join_view"),             QStringLiteral("02_join_view.png")},
             {QStringLiteral("sidebar_roles"),         QStringLiteral("03_sidebar_ai_roles.png")},

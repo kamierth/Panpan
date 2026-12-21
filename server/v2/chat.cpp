@@ -181,14 +181,26 @@ struct Tx {
 // ---------- 内部查询 ----------
 
 Json::Value getGroup(sqlite3* db, sqlite3_int64 gid) {
-  Stmt st(db, "SELECT gid, name, owner FROM groups WHERE gid = ?");
+  Stmt st(db, "SELECT gid, name, owner, private_ai FROM groups WHERE gid = ?");
   st.bindInt64(1, gid);
   if (!st.step()) throw std::invalid_argument("群不存在");
   Json::Value g;
   g["gid"] = std::to_string(st.colInt64(0));
   g["name"] = st.colText(1);
   g["owner"] = std::to_string(st.colInt64(2));
+  g["privateAI"] = st.colInt64(3) == 1;
   return g;
+}
+
+// private_ai=1 的私聊 AI 群仅主人可访问；非主人抛业务错误。返回该群是否为私聊 AI 群。
+bool requirePrivateAiOwner(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 me) {
+  Stmt st(db, "SELECT private_ai, owner FROM groups WHERE gid = ?");
+  st.bindInt64(1, gid);
+  if (!st.step()) throw std::invalid_argument("群不存在");
+  const bool privateAi = st.colInt64(0) == 1;
+  if (privateAi && st.colInt64(1) != me)
+    throw std::invalid_argument("仅主人可访问");
+  return privateAi;
 }
 
 bool isMember(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 uid) {
@@ -211,16 +223,39 @@ Json::Value membersOf(sqlite3* db, sqlite3_int64 gid) {
   return arr;
 }
 
-Json::Value rowToMessage(Stmt& st) {
+Json::Value rowToMessage(sqlite3* db, Stmt& st) {
   Json::Value m;
   m["mid"] = std::to_string(st.colInt64(0));
   m["kind"] = st.colText(1);
   m["target"] = std::to_string(st.colInt64(2));
   m["from"] = std::to_string(st.colInt64(3));
-  m["name"] = st.colText(4);
-  m["avatar"] = st.colText(5);
+  std::string name = st.colText(4);
+  std::string avatar = st.colText(5);
   m["text"] = st.colText(6);
   m["ts"] = static_cast<Json::Int64>(st.colInt64(7));
+
+  // 改用当前最新头像和名字：正 sender 查 users.uid，负 sender 查 bots.bid=-sender
+  // 且 gid=target；已删 AI 或已删用户查不到时保留消息里存的历史 name/avatar。
+  const sqlite3_int64 sender = st.colInt64(3);
+  const sqlite3_int64 target = st.colInt64(2);
+  if (sender > 0) {
+    Stmt u(db, "SELECT name, avatar FROM users WHERE uid = ?");
+    u.bindInt64(1, sender);
+    if (u.step()) {
+      name = u.colText(0);
+      avatar = u.colText(1);
+    }
+  } else if (sender < 0) {
+    Stmt b(db, "SELECT name, avatar FROM bots WHERE bid = ? AND gid = ?");
+    b.bindInt64(1, -sender);
+    b.bindInt64(2, target);
+    if (b.step()) {
+      name = b.colText(0);
+      avatar = b.colText(1);
+    }
+  }
+  m["name"] = name;
+  m["avatar"] = avatar;
   return m;
 }
 
@@ -265,6 +300,8 @@ Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req) 
   sqlite3_int64 me = parseId(uid);
   sqlite3_int64 gid = parseId(req.get("gid", "").asString());
   Json::Value g = getGroup(db, gid);  // 不存在抛业务错误
+  if (g.get("privateAI", false).asBool())
+    throw std::invalid_argument("私聊 AI 群不可加入");
   {
     Tx tx(db);
     Stmt ins(db, "INSERT OR IGNORE INTO group_members(gid, uid) VALUES(?, ?)");
@@ -281,7 +318,8 @@ Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req) 
 Json::Value opGroup(sqlite3* db, const std::string& uid, const Json::Value& req) {
   sqlite3_int64 me = parseId(uid);
   sqlite3_int64 gid = parseId(req.get("gid", "").asString());
-  if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员");
+  const bool privateAi = requirePrivateAiOwner(db, gid, me);
+  if (!privateAi && !isMember(db, gid, me)) throw std::invalid_argument("非群成员");
   Json::Value out;
   out["group"] = getGroup(db, gid);
   out["members"] = membersOf(db, gid);
@@ -344,7 +382,9 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
     tos.push_back(uid);
     tos.push_back(targetCanon);
   } else {
-    if (!isMember(db, target, me)) throw std::invalid_argument("非群成员，无法发言");
+    const bool privateAi = requirePrivateAiOwner(db, target, me);
+    if (!privateAi && !isMember(db, target, me))
+      throw std::invalid_argument("非群成员，无法发言");
     Stmt st(db, "SELECT uid FROM group_members WHERE gid = ? ORDER BY uid");
     st.bindInt64(1, target);
     while (st.step()) tos.push_back(std::to_string(st.colInt64(0)));
@@ -409,7 +449,9 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
   if (kind == "dm") {
     sql += "kind = 'dm' AND ((sender = ? AND target = ?) OR (sender = ? AND target = ?))";
   } else {
-    if (!isMember(db, target, me)) throw std::invalid_argument("非群成员，无法查看");
+    const bool privateAi = requirePrivateAiOwner(db, target, me);
+    if (!privateAi && !isMember(db, target, me))
+      throw std::invalid_argument("非群成员，无法查看");
     sql += "kind = 'group' AND target = ?";
   }
   if (hasBefore) sql += " AND mid < ?";
@@ -429,7 +471,7 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
   st.bindInt64(idx++, kHistoryDefault);
 
   std::vector<Json::Value> msgs;
-  while (st.step()) msgs.push_back(rowToMessage(st));
+  while (st.step()) msgs.push_back(rowToMessage(db, st));
   std::reverse(msgs.begin(), msgs.end());  // 最近 50 条，正序返回
 
   Json::Value arr(Json::arrayValue);
@@ -447,7 +489,8 @@ void initChat(sqlite3* db) {
       "CREATE TABLE IF NOT EXISTS groups ("
       "gid INTEGER PRIMARY KEY AUTOINCREMENT,"
       "name TEXT NOT NULL,"
-      "owner INTEGER NOT NULL"
+      "owner INTEGER NOT NULL,"
+      "private_ai INTEGER NOT NULL DEFAULT 0"
       ");",
       "CREATE TABLE IF NOT EXISTS group_members ("
       "gid INTEGER NOT NULL,"
@@ -480,6 +523,25 @@ void initChat(sqlite3* db) {
       throw std::runtime_error(m);
     }
   }
+
+  // 旧库迁移：groups 表若尚无 private_ai 列则补齐，兼容既有数据。
+  bool hasPrivateAi = false;
+  {
+    Stmt st(db, "PRAGMA table_info(groups)");
+    while (st.step()) {
+      if (st.colText(1) == "private_ai") { hasPrivateAi = true; break; }
+    }
+  }
+  if (!hasPrivateAi) {
+    char* err = nullptr;
+    if (sqlite3_exec(db,
+                     "ALTER TABLE groups ADD COLUMN private_ai INTEGER NOT NULL DEFAULT 0",
+                     nullptr, nullptr, &err) != SQLITE_OK) {
+      std::string m = err ? err : "初始化聊天模块失败";
+      sqlite3_free(err);
+      throw std::runtime_error(m);
+    }
+  }
 }
 
 Json::Value chat(sqlite3* db, const std::string& uid,
@@ -490,6 +552,8 @@ Json::Value chat(sqlite3* db, const std::string& uid,
   if (op == "join") return opJoin(db, uid, req);
   if (op == "findGroup") {
     const auto group = getGroup(db, parseId(req.get("gid", "").asString()));
+    if (group.get("privateAI", false).asBool())
+      throw std::invalid_argument("群不存在");
     Json::Value result;
     result["gid"] = group["gid"];
     result["name"] = group["name"];

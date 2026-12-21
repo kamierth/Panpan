@@ -15,13 +15,19 @@ namespace relay {
 // 建表与索引（幂等）；应在 initAccounts / initChat 之后调用。
 void initBots(sqlite3* db);
 
-// 处理机器人请求（bots/addBot/removeBot/askBot），返回成功响应的 data 对象。
+// 处理机器人请求，返回成功响应的 data 对象。
+//   - op：bots / addBot / removeBot / botAvatar / createPrivateBot / askBot；
 //   - uid：已认证的当前用户（十进制字符串）；
 //   - req：完整请求 JSON（含 op 与各参数）；
 //   - recipients：仅 askBot 成功时被填充为群内全部接收者 uid（含本人），
 //     供 gateway 广播提问；其余操作保持为空。
-//   - askBot 返回 {message,prompt,botName,botAvatar}，其中 prompt 仅供 gateway
-//     内部调用 ai::submit 使用，绝不可下发给客户端或他人。
+//   - addBot 接受可选 cid（AI 配置 id），归属已由 gateway 校验，此处仅存空串或该值；
+//   - createPrivateBot {name,prompt,avatar,cid} 原子创建私密群（仅本人为成员、
+//     含唯一 AI），返回 {group:{gid,name,owner,privateAI:true},bots:[...]}；
+//   - botAvatar {gid,bid,avatar} 仅群主（私密群即本人）可改，返回 {bots:[...]}；
+//   - askBot 返回 {message,prompt,botName,botAvatar,cid,owner}，其中 prompt/cid/owner
+//     仅供 gateway 内部使用（prompt 交给 ai 接口、cid/owner 用于校验配置归属），
+//     gateway 下发前剥离，绝不下发给客户端或他人；私密群提问不带 "@名字" 前缀。
 // 业务错误抛 std::invalid_argument(中文)，其他异常抛 std::runtime_error。
 Json::Value bots(sqlite3* db, const std::string& uid, const Json::Value& req,
                  std::vector<std::string>& recipients);

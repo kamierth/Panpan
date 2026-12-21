@@ -15,6 +15,35 @@ Item {
     property var activeMessages: []
     property var activeGroupMembers: []
     property var bots: []
+    property var configs: []
+    signal updatedProfile(var user)
+    function updateFaces(uid,name,photo){
+        for(let sid in inbox){
+            inbox[sid]=inbox[sid].map(m=>m.senderId===uid?Object.assign({},m,{senderAvatarUrl:photo,senderName:name}):m)
+        }
+        activeMessages=inbox[activeSessionId]||[]
+    }
+    function profileChanged(u){
+        let photo=avatar(u.avatar)
+        if(u.uid===currentUserId){currentUserAvatar=photo;currentUserName=u.name}
+        sessions=sessions.map(x=>x.sessionId==="dm_"+u.uid?Object.assign({},x,{avatarUrl:photo,title:u.name}):x)
+        activeSession=sessions.find(x=>x.sessionId===activeSessionId)||null
+        activeGroupMembers=activeGroupMembers.map(v=>v.userId===u.uid?person(u):v)
+        updateFaces(u.uid,u.name,photo)
+        updatedProfile(person(u))
+    }
+    function loadConfigs(){req("configs",{},r=>configs=r.configs)}
+    function applyBots(sid,list){
+        let row=sessions.find(x=>x.sessionId===sid)
+        if(!row)return
+        if(row.privateAI && list.length){
+            row.avatarUrl=avatar(list[0].avatar)
+            sessions=sessions.slice()
+        }
+        if(sid!==activeSessionId)return
+        bots=list.map(b=>({id:b.bid,name:b.name,avatar:"AI",avatarUrl:avatar(b.avatar),prompt:"AI",isBot:true,color:"#458BD0"}))
+        for(let b of bots)updateFaces("-"+b.id,b.name,b.avatarUrl)
+    }
     property string notice: ""
     property var pending: ({})
     property var inbox: ({})
@@ -34,7 +63,7 @@ Item {
         notice=""
         req(op,args,d=>{
             currentUserId=d.user.uid; currentUserName=d.user.name;currentUserAvatar=avatar(d.user.avatar)
-            authenticated=true
+            authenticated=true;loadConfigs()
             if(op==="register")notice="注册成功，个人号码 "+currentUserId+"，请记住此号码"
             req("list",{},r=>{
                 for(let g of r.groups)add(g,false)
@@ -47,8 +76,9 @@ Item {
         let g=!!v.gid, id=g?v.gid:v.uid, sid=(g?"group_":"dm_")+id
         let x=sessions.find(row=>row.sessionId===sid)
         if(!x){
-            x={sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:0,lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
+            x={privateAI:!!v.privateAI,sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:0,lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
             sessions=sessions.concat([x])
+            if(x.privateAI&&!focus)req("bots",{gid:id},d=>applyBots(sid,d.bots))
         }
         if(!g){x.title=v.name;x.avatarUrl=avatar(v.avatar)}
         if(focus){selectSession(sid);entered()}
@@ -68,7 +98,7 @@ Item {
     function changeBot(op,params){
         let gid=activeSession.targetId,sid=activeSessionId
         req(op,Object.assign({gid},params),d=>{
-            if(sid===activeSessionId)bots=d.bots.map(b=>({id:b.bid,name:b.name,avatar:"AI",avatarUrl:avatar(b.avatar),prompt:"群聊 AI",isBot:true,color:"#458BD0"}))
+            applyBots(sid,d.bots)
             if(op!=="bots") notice=op==="addBot"?"已添加群 AI":"已移除群 AI"
         })
     }
@@ -94,12 +124,11 @@ Item {
         if(list.some(row=>row.msgId===m.mid))return
         let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
         let ai=Number(m.from)<0
-        let row={msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:ai?"ai":"human",targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,file:m.file||null}
+        let row={senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:ai?"ai":"human",targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,file:m.file||null}
         list=list.concat([row]).sort((a,b)=>Number(a.msgId)-Number(b.msgId)).slice(-500)
         inbox[sid]=list
         if(activeSessionId===sid)activeMessages=list
         else if(push)x.unread++
-        if(dm&&!own){x.avatarUrl=avatar(m.avatar);x.title=m.name}
         x.lastPreview=list[list.length-1].rawText;x.lastTime=list[list.length-1].msgTime
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&push)aiThinking=false
@@ -107,6 +136,10 @@ Item {
     function sendMessage(text,id){
         if(!activeSession)return
         let target=activeSession.targetId
+        if(activeSession.privateAI){
+            if(!bots.length){notice="AI 加载中";return}
+            id=bots[0].id
+        }
         if(id){
             aiThinkingRole=bots.find(b=>b.id===id)?.name||"AI";aiThinking=true;expiry.restart()
             req("askBot",{gid:target,bid:id,text})
@@ -115,7 +148,7 @@ Item {
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
-        sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};pending={};aiThinking=false;transfer=""
+        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};pending={};aiThinking=false;transfer=""
     }
     function logout(){reset();wire.close();retry.restart()}
     Timer{id:retry;interval:1200;onTriggered:if(!demoMode&&!wire.connected)wire.open()}
@@ -130,6 +163,7 @@ Item {
         function onProblem(text){s.notice=text;s.transfer="";retry.restart()}
         function onProgress(text){s.transfer=text}
         function onFrame(msg){
+            if(msg.type==="profileChanged"){s.profileChanged(msg.user);return}
             if(msg.type==="groupChanged"){
                 if(s.activeSession?.chatType==="group" && s.activeSession.targetId===msg.gid)s.refreshGroup()
                 return

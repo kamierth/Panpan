@@ -28,7 +28,10 @@ ApplicationWindow {
         settingsDialog.close();
         Theme.darkMode = false; localData.authenticated = stateKey !== "join_view";
 
-        if (stateKey === "profile") { workspaceView.editProfile() }
+        if (stateKey === "config") workspaceView.openConfigs()
+        else if (stateKey === "bot") workspaceView.newBot(true)
+        else if (stateKey === "menu") workspaceView.previewMenu()
+        else if (stateKey === "profile") { workspaceView.editProfile() }
         else if (stateKey === "group_info") { workspaceView.panel="info" }
         else if (stateKey === "private_chat") { localData.selectSession("dm_100002") }
         else if (stateKey === "chat_main") {
@@ -145,6 +148,7 @@ ApplicationWindow {
 
     SettingsDialog {
         id: settingsDialog
+        onConfigureAI:workspaceView.openConfigs()
         store: localData
         parent: Overlay.overlay
         backend: mockBackend

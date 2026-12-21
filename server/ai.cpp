@@ -1,14 +1,15 @@
 // RelayChat 轻聊 —— AI 分工文件
-// 仅实现 server/ai.hpp 中的 ai::ready / ai::submit。
+// 实现 server/ai.hpp 中的 ai::ready / ai::submit / ai::submitConfigured。
 //
 // 设计要点（对应 PROTOCOL.md 的 ai 分工）：
-//   * 最多 2 并发、有限队列（16），submit 非阻塞，失败返回 false 不回调，
+//   * 最多 2 并发、有限队列（16），提交非阻塞，失败返回 false 不回调，
 //     成功后后台恰好回调一次。
-//   * 真实 DeepSeek Chat Completions（https://api.deepseek.com/chat/completions）。
-//   * 模型取环境变量 DEEPSEEK_MODEL，缺省 deepseek-flash。
-//   * 不依赖 libcurl：通过 posix_spawnp 调用系统可执行程序 curl（无 shell）。
-//   * 密钥 DEEPSEEK_API_KEY 与请求正文经匿名管道传入 curl（/proc/self/fd/<n>），
-//     不落盘、不出现在命令行；子进程环境中剔除 DEEPSEEK_API_KEY。
+//   * 通过 posix_spawnp 调用系统可执行程序 curl（无 shell），不依赖 libcurl。
+//   * 密钥与请求正文经匿名管道传入 curl（/proc/self/fd/<n>），不落盘、
+//     不出现在命令行；子进程环境中剔除各 AI 服务商的密钥变量。
+//   * 密钥经严格校验，杜绝请求头注入（CR/LF 等控制字符被拒绝）。
+//   * provider 仅允许 deepseek / openai / gemini 三个固定值，端点均为固定
+//     https 域名，杜绝任意 URL 注入。
 //   * 超时与输出上限、忽略 SIGPIPE、错误仅返回中文安全提示。
 
 #include "ai.hpp"
@@ -46,7 +47,24 @@ constexpr std::size_t kMaxOutput = 1u << 20;    // 单次输出上限 1 MiB
 constexpr int kTimeoutSec = 120;                // curl 总超时（秒）
 constexpr int kConnectTimeoutSec = 20;          // 连接超时（秒）
 
-const char* kEndpoint = "https://api.deepseek.com/chat/completions";
+// ---------- provider 白名单与端点 ----------
+
+// 固定 https 端点，仅允许这三个 provider，任何其他值返回 nullptr。
+const char* endpointFor(const std::string& provider) {
+  if (provider == "deepseek") return "https://api.deepseek.com/chat/completions";
+  if (provider == "openai") return "https://api.openai.com/v1/chat/completions";
+  if (provider == "gemini")
+    return "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+  return nullptr;
+}
+
+// 各 provider 的默认模型（Config.model 为空时使用）。
+std::string defaultModel(const std::string& provider) {
+  if (provider == "deepseek") return "deepseek-flash";
+  if (provider == "openai") return "gpt-5.4-mini";
+  if (provider == "gemini") return "gemini-helium";
+  return "";
+}
 
 // ---------- 基础工具 ----------
 
@@ -90,7 +108,25 @@ bool curlAvailable() {
   return result;
 }
 
-// 传给 curl 子进程的环境：剔除 DEEPSEEK_API_KEY（密钥仅经管道进入请求头）。
+// 请求头注入防护：密钥将进入 "Authorization: Bearer <key>" 头，
+// 必须不含 CR/LF 及任何控制字符，否则拒绝（不泄漏、不发送）。
+bool safeHeaderValue(const std::string& s) {
+  for (unsigned char c : s) {
+    if (c == '\r' || c == '\n' || c == '\0' || c < 0x20) return false;
+  }
+  return true;
+}
+
+// 传给 curl 子进程的环境：剔除各 AI 服务商的密钥变量（密钥仅经管道进入请求头）。
+bool isKeyEnvVar(const char* var) {
+  static const char* kKeys[] = {
+      "DEEPSEEK_API_KEY=", "OPENAI_API_KEY=", "GEMINI_API_KEY=", "GOOGLE_API_KEY="};
+  for (const char* p : kKeys) {
+    if (std::strncmp(var, p, std::strlen(p)) == 0) return true;
+  }
+  return false;
+}
+
 char** childEnviron() {
   static std::vector<std::string> storage;
   static std::vector<char*> ptrs;
@@ -98,7 +134,7 @@ char** childEnviron() {
   std::call_once(once, [] {
     for (char** e = environ; e && *e; ++e) {
       const char* var = *e;
-      if (var && std::strncmp(var, "DEEPSEEK_API_KEY=", 17) == 0) continue;
+      if (var && isKeyEnvVar(var)) continue;
       storage.emplace_back(var ? var : "");
     }
     ptrs.reserve(storage.size() + 1);
@@ -108,10 +144,36 @@ char** childEnviron() {
   return ptrs.data();
 }
 
-std::string buildBody(const std::string& model, const std::string& prompt,
+// 根据 provider + effort 在请求体中写入思考/推理强度相关字段。
+//   effort 取值 default/none/low/medium/high/max：
+//     default —— 不写任何字段；
+//     deepseek.none —— thinking disabled（关闭思考）；
+//     deepseek.其他 —— 启用 thinking 并携带 reasoning_effort；
+//     openai/gemini —— 仅写 reasoning_effort（none/default 不写，max 归一到 high）。
+void applyEffort(Json::Value& root, const Config& cfg) {
+  if (cfg.effort.empty() || cfg.effort == "default") return;
+  const std::string& e = cfg.effort;
+
+  if (cfg.provider == "deepseek") {
+    Json::Value thinking(Json::objectValue);
+    if (e == "none") {
+      thinking["type"] = "disabled";
+    } else {
+      thinking["type"] = "enabled";
+      root["reasoning_effort"] = e;
+    }
+    root["thinking"] = std::move(thinking);
+  } else {
+    // openai / gemini
+    if (e == "none") return;
+    root["reasoning_effort"] = (e == "max") ? "high" : e;
+  }
+}
+
+std::string buildBody(const Config& cfg, const std::string& prompt,
                       const std::string& text) {
   Json::Value root(Json::objectValue);
-  root["model"] = model;
+  root["model"] = cfg.model;
   root["stream"] = false;
 
   Json::Value messages(Json::arrayValue);
@@ -125,7 +187,10 @@ std::string buildBody(const std::string& model, const std::string& prompt,
   messages.append(std::move(usr));
   root["messages"] = std::move(messages);
 
+  applyEffort(root, cfg);
+
   Json::StreamWriterBuilder builder;
+  builder["emitUTF8"] = true;
   builder["indentation"] = "";
   builder["commentStyle"] = "None";
   return Json::writeString(builder, root);
@@ -155,17 +220,19 @@ std::pair<bool, std::string> parseResponse(const std::string& body) {
 }
 
 // 执行一次真实请求。返回 (是否成功, 回答或中文安全提示)。
-std::pair<bool, std::string> callDeepSeek(const std::string& prompt,
+std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& prompt,
                                           const std::string& text) {
-  const char* key = std::getenv("DEEPSEEK_API_KEY");
-  if (!key || !*key) return {false, "未配置 AI 密钥，暂时无法回答。"};
+  const char* endpoint = endpointFor(cfg.provider);
+  if (!endpoint) return {false, "未识别的 AI 服务商，暂时无法回答。"};
+  if (cfg.key.empty()) return {false, "未配置 AI 密钥，暂时无法回答。"};
+  if (!safeHeaderValue(cfg.key)) return {false, "AI 密钥格式无效，暂时无法回答。"};
 
-  const char* model = std::getenv("DEEPSEEK_MODEL");
-  std::string modelStr = (model && *model) ? std::string(model) : "deepseek-flash";
+  Config resolved = cfg;
+  if (resolved.model.empty()) resolved.model = defaultModel(resolved.provider);
 
-  std::string body = buildBody(modelStr, prompt, text);
+  std::string body = buildBody(resolved, prompt, text);
   std::string header = "Authorization: Bearer ";
-  header += key;
+  header += resolved.key;
 
   int hdr[2] = {-1, -1};   // 请求头（含密钥）管道
   int bod[2] = {-1, -1};   // 请求正文管道
@@ -202,7 +269,10 @@ std::pair<bool, std::string> callDeepSeek(const std::string& prompt,
   posix_spawn_file_actions_addclose(&fa, bod[1]);
 
   // 先写入请求头与正文再关闭写端；两者远小于管道缓冲，不会阻塞。
-  if (!writeAll(hdr[1], header.data(), header.size()) ||
+  // Avoid blocking a worker before curl has started reading either pipe.
+  if (static_cast<int>(header.size()) > fcntl(hdr[1],F_GETPIPE_SZ) ||
+      static_cast<int>(body.size()) > fcntl(bod[1],F_GETPIPE_SZ) ||
+      !writeAll(hdr[1], header.data(), header.size()) ||
       !writeAll(bod[1], body.data(), body.size())) {
     closeAll();
     return {false, "AI 请求发送失败，请稍后重试。"};
@@ -221,7 +291,7 @@ std::pair<bool, std::string> callDeepSeek(const std::string& prompt,
       "-H", "Content-Type: application/json",
       "-H", hdrArg,
       "--data-binary", bodArg,
-      kEndpoint};
+      endpoint};
   std::vector<char*> argv;
   argv.reserve(argStore.size() + 1);
   for (std::string& s : argStore) argv.push_back(s.data());
@@ -283,6 +353,7 @@ std::pair<bool, std::string> callDeepSeek(const std::string& prompt,
 // ---------- 后台队列与工作线程 ----------
 
 struct Job {
+  Config config;
   std::string prompt;
   std::string text;
   std::function<void(bool, std::string)> done;
@@ -332,7 +403,7 @@ class Engine {
 
       std::pair<bool, std::string> result;
       try {
-        result = callDeepSeek(job.prompt, job.text);
+        result = callProvider(job.config, job.prompt, job.text);
       } catch (...) {
         result = {false, "AI 服务异常，请稍后重试。"};
       }
@@ -364,7 +435,28 @@ bool submit(std::string prompt, std::string text,
             std::function<void(bool, std::string)> done) {
   if (!done) return false;
   if (!ready()) return false;
-  Job job{std::move(prompt), std::move(text), std::move(done)};
+
+  Config cfg;
+  cfg.provider = "deepseek";
+  const char* key = std::getenv("DEEPSEEK_API_KEY");
+  cfg.key = (key && *key) ? key : "";
+  const char* model = std::getenv("DEEPSEEK_MODEL");
+  cfg.model = (model && *model) ? model : "deepseek-flash";
+  cfg.effort = "default";
+
+  Job job{std::move(cfg), std::move(prompt), std::move(text), std::move(done)};
+  return engine().push(std::move(job));
+}
+
+bool submitConfigured(Config config, std::string prompt, std::string text,
+                      std::function<void(bool, std::string)> done) {
+  if (!done) return false;
+  if (config.key.empty()) return false;
+  if (!safeHeaderValue(config.key)) return false;
+  if (!endpointFor(config.provider)) return false;
+  if (!curlAvailable()) return false;
+
+  Job job{std::move(config), std::move(prompt), std::move(text), std::move(done)};
   return engine().push(std::move(job));
 }
 

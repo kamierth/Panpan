@@ -4,7 +4,7 @@
 
 ## 本机启动
 
-先按下文启动服务端，再打开 `build/desktop-v3/RelayChat.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。旧版网页仍使用独立的访客房间，不能与桌面账号互聊。
+先按下文启动服务端，再打开 `build/desktop-v4/RelayChat.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。旧版网页仍使用独立的访客房间，不能与桌面账号互聊。
 
 ### 重新构建桌面端
 
@@ -14,9 +14,9 @@
 $env:Path = "D:/Qt/Tools/mingw1510_64/bin;D:/Qt/Tools/Ninja;D:/Qt/Tools/CMake_64/bin;D:/Qt/6.12.1/mingw_64/bin;$env:Path"
 cmake -S client -B build/qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=D:/Qt/6.12.1/mingw_64
 cmake --build build/qt --parallel 4
-New-Item -ItemType Directory -Force build/desktop-v3 | Out-Null
-Copy-Item build/qt/RelayChat.exe build/desktop-v3/
-windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-system-d3d-compiler build/desktop-v3/RelayChat.exe
+New-Item -ItemType Directory -Force build/desktop-v4 | Out-Null
+Copy-Item build/qt/RelayChat.exe build/desktop-v4/
+windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-system-d3d-compiler build/desktop-v4/RelayChat.exe
 ```
 
 ### 启动服务端
@@ -31,6 +31,14 @@ wsl.exe -e bash run.sh
 若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。服务重启后，网页版访客房间会清空。
 
 打开 [轻聊](http://127.0.0.1:8090/)。在两个浏览器窗口中输入相同房间和不同昵称。不配置密钥也能聊天。使用真实 AI 会产生 API 费用，默认模型 deepseek-flash。
+
+## AI 私聊和模型设置
+
+桌面端登录后，打开左下角设置 → AI 调用接口设置，选择 DeepSeek、OpenAI 或 Gemini，在服务商官网申请密钥并填入。模型 ID 可以自行修改，思考程度建议先用模型默认。默认 DeepSeek 选项继续读取服务端环境变量，原有群 AI 也沿用此方式。
+
+点击左侧加号 → 创建 AI 私聊，或由群主在群聊资料添加 AI。选择已保存配置，填写角色设定。私聊直接发送文字，群聊输入 @。AI 每次只收到本次问题和角色设定，不读取历史和附件。调用费由配置所有者承担。创建者点开 AI 资料可更换头像。
+
+服务端将密钥保存在 WSL 用户目录下独立的 .relaychat-keys.sqlite3 文件（0600，未加密）。请勿分享密钥库。只恢复聊天数据库时需重新填写密钥。服务端只连接三家服务商的固定官方地址。
 
 ## 试用流程
 

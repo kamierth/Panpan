@@ -42,6 +42,7 @@ add_executable(relaychat
     server/v2/chat.cpp
     server/v2/files.cpp
     server/v2/bots.cpp
+    server/v2/configs.cpp
     server/v2/gateway.cpp
 )
 

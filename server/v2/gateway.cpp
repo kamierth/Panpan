@@ -40,6 +40,7 @@
 #include "../ai.hpp"
 #include "accounts.h"
 #include "bots.h"
+#include "configs.h"
 #include "chat.h"
 #include "files.h"
 
@@ -321,6 +322,7 @@ private:
             relay::initChat(db);
             relay::initFiles(db);
             relay::initBots(db);
+            relay::initConfigs(db);
         } catch (const std::exception& e) {
             std::cerr << "[v2 gateway] 数据库初始化失败: " << e.what() << std::endl;
             sqlite3_close(db);
@@ -358,8 +360,10 @@ private:
             op == "beginFile" || op == "partFile" || op == "finishFile" ||
             op == "readFile";
         const bool botOp =
-            op == "bots" || op == "addBot" || op == "removeBot" || op == "askBot";
-        if (!accountOp && !chatOp && !fileOp && !botOp) {
+            op == "bots" || op == "addBot" || op == "removeBot" || op == "askBot" ||
+            op == "createPrivateBot" || op == "botAvatar";
+        const bool configOp = op == "configs" || op == "saveConfig" || op == "deleteConfig";
+        if (!configOp && !accountOp && !chatOp && !fileOp && !botOp) {
             sendError(t.conn, t.id, op, "未知操作");
             return;
         }
@@ -372,7 +376,13 @@ private:
         try {
             Json::Value data;
             std::vector<std::string> recipients;
-            if (accountOp)
+            if (op == "addBot" || op == "createPrivateBot") {
+                auto cid = t.req.get("cid","").asString();
+                if (!cid.empty()) relay::getConfig(db,uid,cid);
+            }
+            if (configOp)
+                data = relay::configs(db,uid,t.req);
+            else if (accountOp)
                 data = relay::accounts(db, uid, t.req);
             else if (chatOp)
                 data = relay::chat(db, uid, t.req, recipients);
@@ -405,7 +415,23 @@ private:
             if (op == "history" && data.isMember("messages"))
                 relay::attachFiles(db, data["messages"]);
 
-            if (op == "join" || op == "addBot" || op == "removeBot") {
+            if (op == "profile") {
+                sqlite3_stmt* q = nullptr;
+                const char* sql = "SELECT uid FROM group_members WHERE gid IN (SELECT gid FROM group_members WHERE uid=?1) "
+                    "UNION SELECT target FROM messages WHERE kind='dm' AND sender=?1 "
+                    "UNION SELECT sender FROM messages WHERE kind='dm' AND target=?1 UNION SELECT ?1";
+                if (sqlite3_prepare_v2(db,sql,-1,&q,nullptr)==SQLITE_OK) {
+                    sqlite3_bind_int64(q,1,std::stoll(uid));
+                    while(sqlite3_step(q)==SQLITE_ROW)
+                        recipients.push_back(std::to_string(sqlite3_column_int64(q,0)));
+                    sqlite3_finalize(q);
+                    Json::Value ev;
+                    ev["type"]="profileChanged";
+                    ev["user"]=data["user"];
+                    for(auto& c:online.collect(recipients)) if(c && c->connected()) sendJson(c,ev);
+                }
+            }
+            if (op == "botAvatar" || op == "join" || op == "addBot" || op == "removeBot") {
                 Json::Value lookup;
                 lookup["op"] = "group";
                 lookup["gid"] = t.req["gid"];
@@ -440,6 +466,11 @@ private:
                                        ? data["prompt"].asString()
                                        : std::string();
         Json::Value resp = data;
+        auto cid = data.get("cid","").asString();
+        ai::Config config;
+        if (!cid.empty()) config = relay::getConfig(db,data["owner"].asString(),cid);
+        resp.removeMember("owner");
+        resp.removeMember("cid");
         resp.removeMember("prompt");  // 绝不把 prompt 暴露给客户端。
 
         sendOk(t.conn, t.id, "askBot", resp);
@@ -455,7 +486,7 @@ private:
         auto conn = t.conn;
         const std::string id = t.id;
         const Json::Value req = t.req;
-        bool accepted = ai::submit(prompt, text, [this, conn, id, uid, req](
+        auto callback = [this, conn, id, uid, req](
             bool ok, std::string answer) {
             // 在 ai 后台线程触发：仅投递任务，不访问 sqlite3*；由工作线程串行处理。
             Task bt;
@@ -468,7 +499,9 @@ private:
             bt.answer = std::move(answer);
             if (!queue.tryPush(std::move(bt)))
                 sendError(conn, id, "askBot", "服务器繁忙，请稍后重试");
-        });
+        };
+        bool accepted = cid.empty() ? ai::submit(prompt,text,callback)
+                                    : ai::submitConfigured(std::move(config),prompt,text,callback);
         if (!accepted)
             sendError(conn, t.id, "askBot", "AI 服务不可用或繁忙，请稍后重试");
     }

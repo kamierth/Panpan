@@ -10,6 +10,48 @@ Rectangle {
     required property var backend
     required property var store
     property var current: store.activeSession
+    readonly property bool privateAI: !!current?.privateAI
+    property bool creatingPrivate:false
+    property bool resumeCreation:false
+    property var savedConfigs:demoMode?[]:store.configs
+    readonly property var sites:["https://platform.deepseek.com/api_keys","https://platform.openai.com/api-keys","https://aistudio.google.com/apikey"]
+    readonly property var providers:["deepseek","openai","gemini"]
+    readonly property var efforts:provider.currentIndex===0?["default","none","high","max"]:["default","low","medium","high"]
+    function fillPreset(){
+        let i=provider.currentIndex
+        cfgName.text=provider.currentText
+        modelId.text=["deepseek-flash","gpt-5.4-mini","gemini-helium"][i]
+        effort.currentIndex=0;secret.clear()
+    }
+    function fillConfig(i){
+        saved.currentIndex=i
+        let c=savedConfigs[i-1]
+        provider.currentIndex=c?providers.indexOf(c.provider):0
+        fillPreset()
+        if(c){cfgName.text=c.name;modelId.text=c.model;effort.currentIndex=Math.max(0,efforts.indexOf(c.effort))}
+    }
+    function openConfigs(resume=false){
+        resumeCreation=resume;panel="configs";fillConfig(0)
+    }
+    function saveConfig(){
+        let c=savedConfigs[saved.currentIndex-1]
+        if(!cfgName.text.trim()||!modelId.text.trim()||(!c&&!secret.text.trim())){warning="请填写配置名称、模型与 API Key";return}
+        if(c&&c.provider!==providers[provider.currentIndex]&&!secret.text.trim()){warning="切换服务商需要填写新的密钥";return}
+        let args={name:cfgName.text.trim(),model:modelId.text.trim(),provider:providers[provider.currentIndex],key:secret.text.trim(),effort:efforts[effort.currentIndex]}
+        if(c)args.cid=c.cid
+        let before=savedConfigs.map(v=>v.cid)
+        store.req("saveConfig",args,d=>{
+            store.configs=d.configs;secret.clear()
+            let i=d.configs.findIndex(v=>c?v.cid===c.cid:!before.includes(v.cid))
+            if(resumeCreation){panel="bot";botConfig.currentIndex=i+1}
+            else fillConfig(i+1)
+            store.notice="配置已保存"
+        })
+    }
+    function newBot(priv){
+        creatingPrivate=priv;botName.clear();prompt.clear();botAvatar=Theme.defaultPhoto
+        botConfig.currentIndex=savedConfigs.length?1:0;panel="bot"
+    }
     property bool group: !!current && current.chatType === "group"
     property string panel: ""
     property string draftAvatar: ""
@@ -22,18 +64,19 @@ Rectangle {
     function activateRoleInComposer(r) { composer.setTargetRole(r) }
     function openLeftTab(t) { if(t==="roles") panel="roles"; else panel="" }
     function openMentionPreview() { composer.openMentionMenu() }
-    function resetPreview() {composer.dismissPicker();composer.activeRole=null}
+    function previewMenu(){actions.showAt(root,width-2,height-2)}
+    function resetPreview() {actions.close();composer.dismissPicker();composer.activeRole=null}
     function editProfile() {
         nickname.text=store.currentUserName;
         draftAvatar=store.currentUserAvatar; warning=""; panel="me"
     }
     function photo(s) {
         if(!s) return ""
-        if(s.chatType==="private") return s.avatarUrl
+        if(s.privateAI||s.chatType==="private") return s.avatarUrl
         return ""
     }
     function choose(sid) { store.selectSession(sid); panel=""; search.clear() }
-    onPanelChanged: { warning=""; composer.dismissPicker() }
+    onPanelChanged: { if(panel!=="configs" && secret)secret.clear(); warning=""; composer.dismissPicker() }
     component LabelText: Text {
         font.family: Theme.fontUI; font.pixelSize: 14; color: Theme.textPrimary
         textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter
@@ -52,6 +95,28 @@ Rectangle {
         Layout.fillWidth:true; implicitHeight:38; leftPadding:12; rightPadding:10
         color:Theme.textPrimary; placeholderTextColor:Theme.textSecondary; font.family:Theme.fontUI
         background:Rectangle { radius:10;color:Theme.subtleSurface;border.color:parent.activeFocus?Theme.accent:"transparent" }
+    }
+    component Choice: ComboBox {
+        id:choice
+        implicitHeight:36
+        implicitWidth:160
+        background:Rectangle {radius:9;color:Theme.subtleSurface;border.color:choice.down?Theme.accent:"transparent"}
+        contentItem:LabelText {text:choice.displayText;leftPadding:9;rightPadding:24}
+        indicator:LucideIcon {name:"chevronDown";width:16;height:16;x:choice.width-25;y:10;iconColor:Theme.textSecondary}
+        delegate:ItemDelegate {
+            required property int index
+            required property var modelData
+            width:choice.width-10
+            height:34
+            contentItem:LabelText {text:modelData}
+            background:Rectangle {radius:7;color:parent.hovered||choice.currentIndex===index?Theme.hoverSurface:"transparent"}
+        }
+        popup:Popup {
+            y:choice.height+3;width:choice.width;padding:5;margins:8
+            implicitHeight:Math.min(205,contentItem.implicitHeight+10)
+            contentItem:ListView {clip:true;implicitHeight:contentHeight;model:choice.delegateModel;currentIndex:choice.highlightedIndex;ScrollBar.vertical:ScrollBar{}}
+            background:Rectangle {radius:10;color:Theme.cardSurface;border.color:Theme.borderHairline}
+        }
     }
     component Action: Button {
         id: act
@@ -72,7 +137,7 @@ Rectangle {
                     Layout.fillWidth:true; Layout.margins:12;spacing:7
                     Tool {glyph:"menu";hint:"我的";onClicked:root.editProfile()}
                     Field {id:search;placeholderText:"搜索会话、个人号或群号";implicitHeight:34;onAccepted:if(root.numberQuery) root.lookupNumber(false)}
-                    Tool {glyph:"plus";hint:"创建群聊";onClicked:{groupName.clear();root.panel="create"}}
+                    Tool {glyph:"plus";hint:"创建群聊或 AI 私聊";onClicked:{groupName.clear();root.panel="create"}}
                 }
                 ColumnLayout {
                     visible:root.numberQuery
@@ -102,7 +167,7 @@ Rectangle {
                         background: Rectangle {radius:12;color:entry.s.sessionId===store.activeSessionId?Theme.activeSurface:entry.hovered?Theme.hoverSurface:"transparent"}
                         contentItem:RowLayout {
                             spacing:11
-                            AvatarItem { Layout.preferredWidth:44;Layout.preferredHeight:44;circle:true;source:root.photo(entry.s);isGroup:entry.s.chatType==="group";fallbackColor:entry.s.avatarColor||"#548ED4";maskColor:entry.s.sessionId===store.activeSessionId?Theme.activeSurface:entry.hovered?Theme.hoverSurface:Theme.sidebarSurface;fallbackText:entry.s.avatarFallback }
+                            AvatarItem { Layout.preferredWidth:44;Layout.preferredHeight:44;circle:true;source:root.photo(entry.s);isGroup:entry.s.chatType==="group"&&!entry.s.privateAI;fallbackColor:entry.s.avatarColor||"#548ED4";maskColor:entry.s.sessionId===store.activeSessionId?Theme.activeSurface:entry.hovered?Theme.hoverSurface:Theme.sidebarSurface;fallbackText:entry.s.avatarFallback }
                             ColumnLayout {
                                 Layout.fillWidth:true;spacing:5
                                 RowLayout {
@@ -144,11 +209,11 @@ Rectangle {
                     ColumnLayout {
                         Layout.fillWidth:true;spacing:3
                         LabelText {text:current?current.title:"轻聊";font.pixelSize:16;font.weight:Font.DemiBold;Layout.fillWidth:true}
-                        LabelText {text:current?(root.group?(store.activeGroupMembers.length+" 位成员"+(root.botList.length?" · "+root.botList.length+" 个 AI":"")):"私聊"):"选择或创建会话";font.pixelSize:12;color:Theme.textSecondary;Layout.fillWidth:true}
+                        LabelText {text:root.privateAI?"AI 私聊":current?(root.group?(store.activeGroupMembers.length+" 位成员"+(root.botList.length?" · "+root.botList.length+" 个 AI":"")):"私聊"):"选择或创建会话";font.pixelSize:12;color:Theme.textSecondary;Layout.fillWidth:true}
                         TapHandler {onTapped:root.details()}
                     }
 
-                    Tool {visible:!!current;glyph:root.group?"users":"info";hint:"会话详情";onClicked:root.details()}
+                    Tool {visible:!!current;glyph:root.group&&!root.privateAI?"users":"info";hint:"会话详情";onClicked:root.details()}
                 }
                 Rectangle {width:parent.width;height:1;anchors.bottom:parent.bottom;color:Theme.borderSubtle}
             }
@@ -175,7 +240,7 @@ Rectangle {
                         groupedWithPrev:modelData.groupedWithPrev;groupedWithNext:modelData.groupedWithNext
                         onCopyRequested:txt=>backend.copyToClipboard(txt)
                         onContextMenuRequested:(x,y,raw,selection,author)=>{
-                            root.selectedText=selection||raw;root.selectedAuthor=author;actions.popup()
+                            root.selectedText=selection||raw;root.selectedAuthor=author;actions.showAt(Overlay.overlay,x,y)
                         }
                     }
                 }
@@ -183,7 +248,7 @@ Rectangle {
             }
             LabelText {visible:store.aiThinking;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
-                id:composer;visible:!!current;roles:root.botList;connected:!!current && (demoMode || wire.connected)
+                id:composer;visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || wire.connected)
                 onAttach:picture=>root.pick(picture?"picture":"file")
                 sessionKey:store.currentUserId+"/"+store.activeSessionId
                 onManageRolesRequested:root.details()
@@ -191,13 +256,13 @@ Rectangle {
             }
         }
     }
-    Menu {
+    MessageMenu {
         id:actions
-        MenuItem {text:"复制";onTriggered:backend.copyToClipboard(root.selectedText)}
-        MenuItem {text:"引用";onTriggered:composer.insertQuote(root.selectedAuthor,root.selectedText)}
-        MenuItem {visible:root.botList.length>0;text:"询问 AI";onTriggered:composer.insertAiFollowup(root.selectedText)}
+        canAsk:!root.privateAI && root.botList.length>0
+        onCopyChosen:backend.copyToClipboard(root.selectedText)
+        onQuoteChosen:composer.insertQuote(root.selectedAuthor,root.selectedText)
+        onAskChosen:composer.insertAiFollowup(root.selectedText)
     }
-
     property bool numberQuery: /^[0-9]+$/.test(search.text.trim())
     property var botList: !root.group?[]:demoMode?backend.roles.map(r=>Object.assign({},r,{isBot:true,avatarUrl:Theme.defaultPhoto})):store.bots
     property bool owner: group && current.ownerId===store.currentUserId
@@ -209,6 +274,7 @@ Rectangle {
     property bool selfProfile: !!person && person.userId===store.currentUserId
     function details(){
         if(!current)return
+        if(privateAI){if(botList.length)openPerson(botList[0],"");return}
         if(group){panel="info";if(!demoMode)store.refreshGroup()}
         else lookupPerson(current.targetId)
     }
@@ -224,7 +290,7 @@ Rectangle {
     function lookupNumber(isGroup){
         let id=search.text.trim()
         if(!isGroup){lookupPerson(id);return}
-        if(store.sessions.some(s=>s.sessionId==="group_"+id)){choose("group_"+id);details();return}
+        if(store.sessions.some(s=>!s.privateAI&&s.sessionId==="group_"+id)){choose("group_"+id);details();return}
         if(demoMode){
             let g=store.getGroupById(id)
             if(!g){warning="群号不存在";return}
@@ -248,6 +314,7 @@ Rectangle {
     }
     Connections {
         target:demoMode?null:store
+        function onUpdatedProfile(u){if(root.person?.userId===u.userId)root.person=u}
         function onContact(person){root.openPerson(person,"")}
         function onEntered(){root.panel="";search.clear()}
         function onAuthenticatedChanged(){root.panel="";search.clear();composer.drafts={};root.person=null}
@@ -255,7 +322,16 @@ Rectangle {
     Files.FileDialog {
         id:picker
         onAccepted:{
-            if(pickerType==="me"||pickerType==="bot"){
+            if(pickerType==="editBot"){
+                let src=wire.avatar(selectedFile)
+                if(!src||!person?.isBot||!owner)return
+                let sid=store.activeSessionId
+                store.req("botAvatar",{gid:current.targetId,bid:person.id,avatar:src},d=>{
+                    store.applyBots(sid,d.bots)
+                    if(person?.isBot)person=Object.assign({},person,{avatarUrl:src})
+                    store.notice="AI 头像已更新"
+                })
+            }else if(pickerType==="me"||pickerType==="bot"){
                 let src=wire.avatar(selectedFile)
                 if(src){if(pickerType==="me")draftAvatar=src;else botAvatar=src}
                 else warning="请重新选择有效图片"
@@ -286,7 +362,7 @@ Rectangle {
             ColumnLayout {
                 anchors.fill:parent;anchors.margins:20;spacing:14
                 RowLayout {
-                    LabelText {text:panel==="me"?"我的":(panel==="info"||panel==="found")?"群聊资料":panel==="person"?(person?.isBot?"AI 资料":"个人资料"):panel==="bot"?"添加群 AI":"创建群聊";font.pixelSize:18;font.bold:true;Layout.fillWidth:true}
+                    LabelText {text:panel==="me"?"我的":(panel==="info"||panel==="found")?"群聊资料":panel==="person"?(person?.isBot?"AI 资料":"个人资料"):panel==="configs"?"AI 调用接口设置":panel==="bot"?(creatingPrivate?"创建 AI 私聊":"添加群 AI"):"新建会话";font.pixelSize:18;font.bold:true;Layout.fillWidth:true}
                     Tool {glyph:"close";hint:"关闭";onClicked:root.panel=""}
                 }
                 ColumnLayout {
@@ -305,6 +381,46 @@ Rectangle {
                     Action {secondary:true;text:"设置";onClicked:{root.panel="";root.openSettingsRequested()}}
                     Action {secondary:true;danger:true;text:"退出登录";onClicked:{root.panel="";store.logout()}}
                 }
+                ScrollView {
+                    id:configScroll
+                    visible:panel==="configs"
+                    Layout.fillHeight:true;Layout.fillWidth:true
+                    clip:true;contentWidth:availableWidth
+                    ColumnLayout {
+                        width:configScroll.availableWidth-8;spacing:10
+                        LabelText {text:"已保存的配置";color:Theme.textSecondary}
+                        Choice {
+                            id:saved;Layout.fillWidth:true
+                            model:["＋ 新建配置"].concat(root.savedConfigs.map(c=>c.name))
+                            onActivated:root.fillConfig(currentIndex)
+                        }
+                        LabelText {text:"服务商"}
+                        Choice {
+                            id:provider;Layout.fillWidth:true;model:["DeepSeek","OpenAI","Google Gemini"]
+                            onActivated:root.fillPreset()
+                        }
+                        LabelText {Layout.fillWidth:true;text:root.sites[provider.currentIndex]||"";font.pixelSize:12;color:Theme.accent
+                            TapHandler {onTapped:Qt.openUrlExternally(root.sites[provider.currentIndex])}
+                        }
+                        Field {id:cfgName;placeholderText:"配置名称";maximumLength:32}
+                        LabelText {text:"模型 ID"}
+                        Field {id:modelId;placeholderText:"填写服务商支持的模型 ID"}
+                        RowLayout {
+                            visible:provider.currentIndex===0
+                            Action {secondary:true;text:"Flash";onClicked:modelId.text="deepseek-flash"}
+                            Action {secondary:true;text:"Pro";onClicked:modelId.text="deepseek-v4-pro"}
+                        }
+                        LabelText {text:"思考程度"}
+                        Choice {id:effort;Layout.fillWidth:true;model:provider.currentIndex===0?["模型默认","关闭","高","最高"]:["模型默认","低","中","高"]}
+                        Field {id:secret;echoMode:TextInput.Password;placeholderText:saved.currentIndex>0?"API Key（留空则保留）":"API Key";selectByMouse:true}
+                        LabelText {text:"密钥单独保存在本机服务端。群成员使用该 AI 时，调用费用由配置所有者承担。";Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary}
+                        Action {text:"保存配置";onClicked:root.saveConfig()}
+                        Action {visible:saved.currentIndex>0;secondary:true;danger:true;text:"删除此配置";onClicked:{
+                            let c=root.savedConfigs[saved.currentIndex-1]
+                            if(c)store.req("deleteConfig",{cid:c.cid},d=>{store.configs=d.configs;root.fillConfig(0);store.notice="已删除配置"})
+                        }}
+                    }
+                }
                 ColumnLayout {
                     visible:panel==="found";spacing:12
                     LabelText {text:foundGroup?.name||"";font.pixelSize:18;Layout.fillWidth:true}
@@ -313,6 +429,8 @@ Rectangle {
                 }
                 ColumnLayout {
                     visible:panel==="create"
+                    Action {visible:!demoMode;text:"创建 AI 私聊";secondary:true;onClicked:root.newBot(true)}
+                    Rectangle {Layout.fillWidth:true;height:1;color:Theme.borderHairline}
                     Field {id:groupName;placeholderText:"输入群名称";maximumLength:24;onAccepted:createButton.clicked()}
                     Action {id:createButton;text:"创建群聊";onClicked:{
                         if(demoMode){let r=store.createGroup(groupName.text,"",[]);if(r.ok)root.panel="";else warning=r.error}
@@ -323,10 +441,11 @@ Rectangle {
                     visible:panel==="person"&&!!person;spacing:12
                     AvatarItem {source:person?.avatarUrl||"";Layout.alignment:Qt.AlignHCenter;implicitWidth:78;implicitHeight:78;circle:true;maskColor:Theme.sidebarSurface}
                     LabelText {text:person?.name||"";Layout.alignment:Qt.AlignHCenter;font.pixelSize:18}
-                    LabelText {text:person?.isBot?"群聊 AI · 输入 @ 呼叫":"个人号码  "+(person?.userId||"");Layout.alignment:Qt.AlignHCenter;color:Theme.textSecondary}
-                    Action {visible:!person?.isBot;text:selfProfile?"编辑资料":"发起私聊";onClicked:{if(selfProfile)root.editProfile();else if(store.openPrivateChat(person.userId)){panel="";search.clear()}}}
-                    Action {visible:!!person?.isBot;text:"在群里提问";onClicked:{composer.setTargetRole(person);panel=""}}
-                    Action {visible:!!person?.isBot && root.owner && !demoMode;secondary:true;danger:true;text:"从群里移除";onClicked:{store.changeBot("removeBot",{bid:person.id});panel="info"}}
+                    LabelText {text:person?.isBot?(privateAI?"私聊 AI":"群聊 AI · 输入 @ 呼叫"):"个人号码  "+(person?.userId||"");Layout.alignment:Qt.AlignHCenter;color:Theme.textSecondary}
+                    Action {visible:!person?.isBot && (root.group || current?.targetId!==person?.userId);text:selfProfile?"编辑资料":"发起私聊";onClicked:{if(selfProfile)root.editProfile();else if(store.openPrivateChat(person.userId)){panel="";search.clear()}}}
+                    Action {visible:!!person?.isBot && !privateAI;text:"在群里提问";onClicked:{composer.setTargetRole(person);panel=""}}
+                    Action {visible:!!person?.isBot && root.owner && !demoMode;text:"更换 AI 头像";onClicked:root.pick("editBot")}
+                    Action {visible:!!person?.isBot && !privateAI && root.owner && !demoMode;secondary:true;danger:true;text:"从群里移除";onClicked:{store.changeBot("removeBot",{bid:person.id});panel="info"}}
                     Action {visible:previousPanel!=="";text:"返回群资料";secondary:true;onClicked:panel=previousPanel}
                 }
                 ColumnLayout {
@@ -338,25 +457,30 @@ Rectangle {
                     }
                     RowLayout {
                         LabelText {text:"群成员 "+store.activeGroupMembers.length+"   ·   AI "+botList.length;Layout.fillWidth:true}
-                        Button {visible:owner;text:"＋ 添加 AI";flat:true;palette.buttonText:Theme.accent;onClicked:{botName.clear();prompt.clear();botAvatar=Theme.defaultPhoto;panel="bot"}}
+                        Button {visible:owner;text:"＋ 添加 AI";flat:true;palette.buttonText:Theme.accent;onClicked:root.newBot(false)}
                     }
                 }
                 ColumnLayout {
-                    visible:panel==="bot";spacing:12
+                    visible:panel==="bot";spacing:7
                     AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitWidth:64;implicitHeight:64;circle:true;source:botAvatar;maskColor:Theme.sidebarSurface;TapHandler{onTapped:root.pick("bot")}}
                     Action {text:"选择 AI 头像";secondary:true;onClicked:root.pick("bot")}
                     Field {id:botName;maximumLength:24;placeholderText:"名字，例如 小悠"}
-                    TextArea {id:prompt;Layout.fillWidth:true;Layout.preferredHeight:130;wrapMode:TextEdit.Wrap;placeholderText:"设定它的性格与说话方式";color:Theme.textPrimary;placeholderTextColor:Theme.textSecondary;background:Rectangle{radius:10;color:Theme.subtleSurface}}
-                    LabelText {text:"提问时，问题和角色设定会发送给 DeepSeek，回答全群可见。";wrapMode:Text.Wrap;Layout.fillWidth:true;font.pixelSize:12;color:Theme.textSecondary}
-                    Action {text:"添加到群聊";onClicked:{
+                    RowLayout {
+                        Choice {id:botConfig;Layout.fillWidth:true;model:["服务端默认 · DeepSeek"].concat(root.savedConfigs.map(c=>c.name))}
+                        Action {visible:!demoMode;text:"配置";Layout.fillWidth:false;Layout.preferredWidth:56;secondary:true;onClicked:root.openConfigs(true)}
+                    }
+                    TextArea {id:prompt;Layout.fillWidth:true;Layout.preferredHeight:Math.min(120,root.height/6);clip:true;wrapMode:TextEdit.Wrap;placeholderText:"设定它的性格与说话方式";color:Theme.textPrimary;placeholderTextColor:Theme.textSecondary;background:Rectangle{radius:10;color:Theme.subtleSurface}}
+                    LabelText {text:creatingPrivate?"每条文字消息和角色设定将发给模型服务商。":"全群可提问，调用使用群主的配置，回答全群可见。";wrapMode:Text.Wrap;Layout.fillWidth:true;font.pixelSize:12;color:Theme.textSecondary}
+                    Action {text:creatingPrivate?"开始私聊":"添加到群聊";onClicked:{
                         if(!botName.text.trim()||!prompt.text.trim()){warning="请填写名字与设定";return}
                         if(demoMode){warning="请在联网模式添加";return}
-                        let gid=current.targetId
-                        store.req("addBot",{gid,name:botName.text.trim(),prompt:prompt.text.trim(),avatar:botAvatar.startsWith("data:")?botAvatar:"default"},d=>{panel="info";store.refreshGroup()})
+                        let args={name:botName.text.trim(),prompt:prompt.text.trim(),avatar:botAvatar.startsWith("data:")?botAvatar:"default",cid:savedConfigs[botConfig.currentIndex-1]?.cid||""}
+                        if(creatingPrivate)store.req("createPrivateBot",args,d=>{store.add(d.group,true);store.applyBots(store.activeSessionId,d.bots)})
+                        else store.req("addBot",Object.assign({gid:current.targetId},args),d=>{panel="info";store.refreshGroup()})
                     }}
                 }
                 ListView {
-                    Layout.fillHeight:true;Layout.fillWidth:true;clip:true
+                    visible:panel!=="configs";Layout.fillHeight:true;Layout.fillWidth:true;clip:true
                     model:panel==="info"?store.activeGroupMembers.concat(root.botList):[]
                     delegate:ItemDelegate {
                         width:ListView.view.width;height:52

@@ -190,38 +190,65 @@ Rectangle {
             }
         }
 
-        // 窗口控制按钮组
+        // 窗口控制按钮组（悬停中文主题提示：最小化 / 最大化 / 还原 / 关闭）
         RowLayout {
             spacing: 0
 
             Rectangle {
                 Layout.preferredWidth: 46; Layout.preferredHeight: 32
-                color: minArea.hovered ? Theme.hoverSurface : "transparent"
+                color: minArea.containsMouse ? Theme.hoverSurface : "transparent"
                 Rectangle { anchors.centerIn: parent; width: 10; height: 1; color: Theme.textPrimary }
                 MouseArea { id: minArea; anchors.fill: parent; hoverEnabled: true; onClicked: root.targetWindow.showMinimized() }
+                ToolTip.visible: minArea.containsMouse
+                ToolTip.text: "最小化"
+                ToolTip.delay: 500
             }
 
             Rectangle {
                 Layout.preferredWidth: 46; Layout.preferredHeight: 32
-                color: maxArea.hovered ? Theme.hoverSurface : "transparent"
+                color: maxArea.containsMouse ? Theme.hoverSurface : "transparent"
+
+                // 最大化：单个方框
                 Rectangle {
                     anchors.centerIn: parent; width: 9; height: 9; radius: 1.5
+                    visible: root.targetWindow.visibility !== Window.Maximized
                     color: "transparent"; border.width: 1; border.color: Theme.textPrimary
                 }
+                // 还原：两个错开方框
+                Item {
+                    anchors.centerIn: parent; width: 10; height: 10
+                    visible: root.targetWindow.visibility === Window.Maximized
+                    Rectangle {
+                        x: 0; y: 1; width: 7; height: 7; radius: 1
+                        color: "transparent"; border.width: 1; border.color: Theme.textPrimary
+                    }
+                    Rectangle {
+                        x: 3; y: 0; width: 7; height: 7; radius: 1
+                        color: maxArea.containsMouse ? Theme.hoverSurface : Theme.windowBase
+                        border.width: 1; border.color: Theme.textPrimary
+                    }
+                }
+
                 MouseArea {
                     id: maxArea; anchors.fill: parent; hoverEnabled: true
                     onClicked: root.targetWindow.visibility === Window.Maximized ? root.targetWindow.showNormal() : root.targetWindow.showMaximized()
                 }
+                ToolTip.visible: maxArea.containsMouse
+                ToolTip.text: root.targetWindow.visibility === Window.Maximized ? "还原" : "最大化"
+                ToolTip.delay: 500
             }
 
             Rectangle {
                 Layout.preferredWidth: 46; Layout.preferredHeight: 32
-                color: closeArea.hovered ? "#E81123" : "transparent"
+                color: closeArea.containsMouse ? "#E81123" : "transparent"
                 LucideIcon {
                     anchors.centerIn: parent; width: 13; height: 13; name: "close"; strokeW: 1.5
-                    iconColor: closeArea.hovered ? "#FFFFFF" : Theme.textPrimary
+                    iconColor: closeArea.containsMouse ? "#FFFFFF" : Theme.textPrimary
                 }
                 MouseArea { id: closeArea; anchors.fill: parent; hoverEnabled: true; onClicked: Qt.quit() }
+                ToolTip.visible: closeArea.containsMouse
+                ToolTip.text: "关闭"
+                ToolTip.delay: 500
             }
         }
     }

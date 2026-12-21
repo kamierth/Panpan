@@ -43,6 +43,7 @@ qt_add_resources(RelayChat "fluent_ui"
         qml/components/AvatarItem.qml
         qml/components/LocalMockStore.qml
         qml/Main.qml
+        qml/components/MessageMenu.qml
         qml/components/LiveStore.qml
         qml/theme/qmldir
         qml/theme/Theme.qml

@@ -3,8 +3,11 @@
 //
 // 设计要点（对应 V3.md 的 bots 分工）：
 //   * namespace relay；提问复用 chat.h 的 relay::chat 走群消息写入与 recipients 收集。
-//   * 表：bots(bid AUTOINCREMENT, gid, name, avatar, prompt)，gid 关联 groups。
+//   * 表：bots(bid AUTOINCREMENT, gid, name, avatar, prompt, cid)，gid 关联 groups；
+//     cid 为 AI 配置 id（空串表示服务端默认），旧库经 ALTER 补齐。
 //   * 权限：仅群主增删机器人；群员可查看与提问；绝不把 prompt 暴露给他人。
+//   * 私密群（groups.private_ai = 1，仅本人为成员、含唯一 AI）：禁止 addBot/removeBot，
+//     askBot 提问不带 "@名字" 前缀，botAvatar 仅本人（群主）可改。
 //   * 头像为 default 或 data:image/jpeg;base64,... 最长 16000；提示词 1-1500。
 //   * AI 回答由 botReply 写入 messages，sender 取负数 bid，from 为负数字符串。
 //   * 业务错误抛 std::invalid_argument(中文)，数据库等异常抛 std::runtime_error。
@@ -216,6 +219,14 @@ sqlite3_int64 groupOwner(sqlite3* db, sqlite3_int64 gid) {
   return st.colInt64(0);
 }
 
+// 是否私密群（groups.private_ai != 0）；群不存在抛业务错误。
+bool isPrivateGroup(sqlite3* db, sqlite3_int64 gid) {
+  Stmt st(db, "SELECT private_ai FROM groups WHERE gid = ?");
+  st.bindInt64(1, gid);
+  if (!st.step()) throw std::invalid_argument("群不存在");
+  return st.colInt64(0) != 0;
+}
+
 bool isMember(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 uid) {
   Stmt st(db, "SELECT 1 FROM group_members WHERE gid = ? AND uid = ?");
   st.bindInt64(1, gid);
@@ -260,6 +271,7 @@ Json::Value opAddBot(sqlite3* db, const std::string& uid, const Json::Value& req
   sqlite3_int64 me = parseId(uid);
   sqlite3_int64 gid = parseId(req.get("gid", "").asString());
   if (groupOwner(db, gid) != me) throw std::invalid_argument("仅群主可管理机器人");
+  if (isPrivateGroup(db, gid)) throw std::invalid_argument("私密群不可添加机器人");
 
   const std::string name = trim(req.get("name", "").asString());
   const int nameLen = utf8Len(name);
@@ -274,13 +286,17 @@ Json::Value opAddBot(sqlite3* db, const std::string& uid, const Json::Value& req
   if (promptLen < 1 || promptLen > kPromptMax)
     throw std::invalid_argument("提示词需为 1-1500 字符");
 
+  // cid 归属已由 gateway 校验，此处仅存空或已校验的配置 id。
+  const std::string cid = req.get("cid", "").asString();
+
   {
     Tx tx(db);
-    Stmt ins(db, "INSERT INTO bots(gid, name, avatar, prompt) VALUES(?, ?, ?, ?)");
+    Stmt ins(db, "INSERT INTO bots(gid, name, avatar, prompt, cid) VALUES(?, ?, ?, ?, ?)");
     ins.bindInt64(1, gid);
     ins.bindText(2, name);
     ins.bindText(3, avatar);
     ins.bindText(4, prompt);
+    ins.bindText(5, cid);
     ins.exec();
     tx.commit();
   }
@@ -291,6 +307,7 @@ Json::Value opRemoveBot(sqlite3* db, const std::string& uid, const Json::Value& 
   sqlite3_int64 me = parseId(uid);
   sqlite3_int64 gid = parseId(req.get("gid", "").asString());
   if (groupOwner(db, gid) != me) throw std::invalid_argument("仅群主可管理机器人");
+  if (isPrivateGroup(db, gid)) throw std::invalid_argument("私密群不可移除机器人");
   sqlite3_int64 bid = parseId(req.get("bid", "").asString());
 
   {
@@ -304,6 +321,93 @@ Json::Value opRemoveBot(sqlite3* db, const std::string& uid, const Json::Value& 
   return listBots(db, uid, req);
 }
 
+// botAvatar：仅群主（私密群即本人）可修改机器人头像。
+Json::Value opBotAvatar(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  sqlite3_int64 me = parseId(uid);
+  sqlite3_int64 gid = parseId(req.get("gid", "").asString());
+  sqlite3_int64 bid = parseId(req.get("bid", "").asString());
+  if (groupOwner(db, gid) != me)
+    throw std::invalid_argument("仅群主或本人可修改机器人头像");
+
+  const std::string avatar = req.get("avatar", "").asString();
+  validateAvatar(avatar);
+
+  {
+    Tx tx(db);
+    Stmt upd(db, "UPDATE bots SET avatar = ? WHERE gid = ? AND bid = ?");
+    upd.bindText(1, avatar);
+    upd.bindInt64(2, gid);
+    upd.bindInt64(3, bid);
+    upd.exec();
+    tx.commit();
+  }
+  return listBots(db, uid, req);
+}
+
+// createPrivateBot：原子创建私密群（仅本人为成员）+ 唯一 AI，返回群与机器人列表。
+Json::Value opCreatePrivateBot(sqlite3* db, const std::string& uid,
+                               const Json::Value& req) {
+  sqlite3_int64 me = parseId(uid);
+
+  const std::string name = trim(req.get("name", "").asString());
+  const int nameLen = utf8Len(name);
+  if (nameLen < 1 || nameLen > kBotNameMax)
+    throw std::invalid_argument("私密 AI 名称需为 1-24 字符");
+
+  const std::string avatar = req.get("avatar", "").asString();
+  validateAvatar(avatar);
+
+  const std::string prompt = req.get("prompt", "").asString();
+  const int promptLen = utf8Len(prompt);
+  if (promptLen < 1 || promptLen > kPromptMax)
+    throw std::invalid_argument("提示词需为 1-1500 字符");
+
+  // cid 归属已由 gateway 校验，此处仅存空或已校验的配置 id。
+  const std::string cid = req.get("cid", "").asString();
+
+  sqlite3_int64 gid = 0;
+  {
+    Tx tx(db);
+    {
+      Stmt ins(db, "INSERT INTO groups(name, owner, private_ai) VALUES(?, ?, 1)");
+      ins.bindText(1, name);
+      ins.bindInt64(2, me);
+      ins.exec();
+      gid = sqlite3_last_insert_rowid(db);
+    }
+    {
+      Stmt ins(db, "INSERT OR IGNORE INTO group_members(gid, uid) VALUES(?, ?)");
+      ins.bindInt64(1, gid);
+      ins.bindInt64(2, me);
+      ins.exec();
+    }
+    {
+      Stmt ins(db, "INSERT INTO bots(gid, name, avatar, prompt, cid) VALUES(?, ?, ?, ?, ?)");
+      ins.bindInt64(1, gid);
+      ins.bindText(2, name);
+      ins.bindText(3, avatar);
+      ins.bindText(4, prompt);
+      ins.bindText(5, cid);
+      ins.exec();
+    }
+    tx.commit();
+  }
+
+  Json::Value g;
+  g["gid"] = std::to_string(gid);
+  g["name"] = name;
+  g["owner"] = std::to_string(me);
+  g["privateAI"] = true;
+
+  Json::Value listReq = req;
+  listReq["gid"] = std::to_string(gid);
+
+  Json::Value out;
+  out["group"] = std::move(g);
+  out["bots"] = listBots(db, uid, listReq)["bots"];
+  return out;
+}
+
 Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req,
                      std::vector<std::string>& recipients) {
   sqlite3_int64 me = parseId(uid);
@@ -311,15 +415,19 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
   sqlite3_int64 bid = parseId(req.get("bid", "").asString());
   if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员，无法提问");
 
-  std::string name, avatar, prompt;
+  const bool priv = isPrivateGroup(db, gid);
+  const sqlite3_int64 owner = groupOwner(db, gid);
+
+  std::string name, avatar, prompt, cid;
   {
-    Stmt st(db, "SELECT name, avatar, prompt FROM bots WHERE gid = ? AND bid = ?");
+    Stmt st(db, "SELECT name, avatar, prompt, cid FROM bots WHERE gid = ? AND bid = ?");
     st.bindInt64(1, gid);
     st.bindInt64(2, bid);
     if (!st.step()) throw std::invalid_argument("机器人不存在");
     name = st.colText(0);
     avatar = st.colText(1);
     prompt = st.colText(2);
+    cid = st.colText(3);
   }
 
   const std::string text = req.get("text", "").asString();
@@ -327,12 +435,12 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
   if (len < 1 || len > kTextMaxLen)
     throw std::invalid_argument("提问内容需为 1-2000 字符");
 
-  // 提问复用 chat 的 send：以 "@名字 " 开头写入群消息并填充 recipients。
+  // 提问复用 chat 的 send：普通群以 "@名字 " 开头，私密群不带前缀。
   Json::Value sendReq;
   sendReq["op"] = "send";
   sendReq["kind"] = "group";
   sendReq["target"] = std::to_string(gid);
-  sendReq["text"] = "@" + name + " " + text;
+  sendReq["text"] = priv ? text : ("@" + name + " " + text);
   Json::Value sent = chat(db, uid, sendReq, recipients);
 
   Json::Value out;
@@ -340,6 +448,8 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
   out["prompt"] = prompt;  // 仅供 gateway 内部使用，绝不下发
   out["botName"] = name;
   out["botAvatar"] = avatar;
+  out["cid"] = cid;                          // 内部字段：gateway 解析后剥离
+  out["owner"] = std::to_string(owner);      // 内部字段：群主 uid，供 gateway 校验配置归属
   return out;
 }
 
@@ -352,7 +462,8 @@ void initBots(sqlite3* db) {
       "gid INTEGER NOT NULL,"
       "name TEXT NOT NULL,"
       "avatar TEXT NOT NULL,"
-      "prompt TEXT NOT NULL"
+      "prompt TEXT NOT NULL,"
+      "cid TEXT NOT NULL DEFAULT ''"
       ");",
       "CREATE INDEX IF NOT EXISTS idx_bots_gid ON bots(gid);",
       nullptr};
@@ -365,6 +476,24 @@ void initBots(sqlite3* db) {
       throw std::runtime_error(m);
     }
   }
+
+  // 兼容旧库：若 bots 表缺少 cid 列则补上（幂等）。
+  {
+    bool hasCid = false;
+    Stmt st(db, "PRAGMA table_info(bots)");
+    while (st.step()) {
+      if (st.colText(1) == "cid") { hasCid = true; break; }
+    }
+    if (!hasCid) {
+      char* err = nullptr;
+      if (sqlite3_exec(db, "ALTER TABLE bots ADD COLUMN cid TEXT NOT NULL DEFAULT ''",
+                       nullptr, nullptr, &err) != SQLITE_OK) {
+        std::string m = err ? err : "初始化机器人模块失败";
+        sqlite3_free(err);
+        throw std::runtime_error(m);
+      }
+    }
+  }
 }
 
 Json::Value bots(sqlite3* db, const std::string& uid, const Json::Value& req,
@@ -374,6 +503,8 @@ Json::Value bots(sqlite3* db, const std::string& uid, const Json::Value& req,
   if (op == "bots") return listBots(db, uid, req);
   if (op == "addBot") return opAddBot(db, uid, req);
   if (op == "removeBot") return opRemoveBot(db, uid, req);
+  if (op == "botAvatar") return opBotAvatar(db, uid, req);
+  if (op == "createPrivateBot") return opCreatePrivateBot(db, uid, req);
   if (op == "askBot") return opAskBot(db, uid, req, recipients);
   throw std::invalid_argument("未知操作");
 }

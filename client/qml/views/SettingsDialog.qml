@@ -17,6 +17,7 @@ Popup {
 
     required property var backend
     required property var store
+    signal configureAI()
 
     Overlay.modal: Rectangle {
         color: Theme.darkMode ? "#88090B0E" : "#55181C24"
@@ -98,6 +99,14 @@ Popup {
             }
         }
 
+        Button {
+            visible:!demoMode && root.store.authenticated
+            Layout.fillWidth:true
+            text:"AI 调用接口设置    ›"
+            contentItem:Label {text:parent.text;color:Theme.accent;verticalAlignment:Text.AlignVCenter;leftPadding:12}
+            background:Rectangle {radius:8;color:Theme.subtleSurface}
+            onClicked:{root.close();root.configureAI()}
+        }
         // 2. 消息流紧凑度
         RowLayout {
             Layout.fillWidth: true
