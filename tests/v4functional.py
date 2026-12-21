@@ -13,6 +13,12 @@ async def main():
             return (await client.call("register", name=name, password=secrets.token_hex(12), avatar="default"))["user"]["uid"]
         ua, ub = await register(a, "甲"), await register(b, "乙")
         await a.call("send", kind="dm", target=ub, text="在吗")
+        for client, peer in ((b,ua),(a,ub)):
+            rows=(await client.call("list"))["peers"]
+            assert any(r["uid"]==peer and r["lastText"]=="在吗" and r["lastTs"]>0 for r in rows)
+        await b.call("send",kind="dm",target=ua,text="在的")
+        assert (await a.call("list"))["peers"][0]["lastText"]=="在的"
+        print("PASS initial DM previews in both directions")
         await a.call("profile", name="新名字", avatar="user_02")
         assert await b.wait_push(lambda e:e["type"]=="profileChanged" and e["user"]["avatar"]=="user_02")
         assert (await b.call("history", kind="dm", target=ua))["messages"][0]["avatar"]=="user_02"
@@ -59,17 +65,19 @@ async def main():
         await a.call("botAvatar", gid=group, bid=bid, avatar="default")
         assert private["bots"][0]["displayName"] == bot["name"]
         both = (await a.call("addBot",gid=group,**bot))["bots"]
-        assert [x["displayName"] for x in both] == ["#1 小鱼","#2 小鱼"]
+        assert [x["displayName"] for x in both] == ["小鱼 #1","小鱼 #2"]
         await a.call("removeBot",gid=group,bid=bid)
         again = (await a.call("addBot",gid=group,**bot))["bots"]
-        assert [x["displayName"] for x in again] == ["#2 小鱼","#3 小鱼"]
+        assert [x["displayName"] for x in again] == ["小鱼 #2","小鱼 #3"]
         if "--live" in sys.argv:
             target = again[1]["bid"]
             await b.call("askBot",gid=group,bid=target,text="回复你好")
             reply = await b.wait_message(lambda m:m["from"]=="-"+target, timeout=70)
-            assert reply["message"]["name"]=="#3 小鱼"
+            assert reply["message"]["name"]=="小鱼 #3"
             history=(await b.call("history",kind="group",target=group))["messages"]
-            assert history[-2]["text"].startswith("@#3 小鱼 ") and history[-1]["name"]=="#3 小鱼"
+            assert history[-2]["text"].startswith("@小鱼 #3 ") and history[-1]["name"]=="小鱼 #3"
+        await b.call("send",kind="group",target=group,text="最新群消息")
+        assert any(g["gid"]==group and g["lastText"]=="最新群消息" for g in (await a.call("list"))["groups"])
         print("PASS group bot ownership and persistent numbering")
 
 

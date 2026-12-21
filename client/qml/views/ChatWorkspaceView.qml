@@ -207,7 +207,6 @@ Rectangle {
                     ColumnLayout {
                         spacing:2;Layout.fillWidth:true
                         LabelText {text:store.currentUserName;Layout.fillWidth:true;font.weight:Font.DemiBold}
-                        LabelText {text:store.currentUserId;font.pixelSize:12;color:Theme.textSecondary}
                         TapHandler {onTapped:root.editProfile()}
                     }
 
@@ -280,7 +279,7 @@ Rectangle {
         onAskChosen:composer.insertAiFollowup(root.selectedText)
     }
     property bool numberQuery: /^[0-9]+$/.test(search.text.trim())
-    property var botList: !root.group?[]:demoMode?backend.roles.map((r,i)=>Object.assign({},r,{name:"#"+(i+1)+" "+r.name,isBot:true,avatarUrl:Theme.aiAvatarForRole(r.id)})):store.bots
+    property var botList: !root.group?[]:demoMode?backend.roles.map((r,i)=>Object.assign({},r,{name:r.name+" #"+(i+1),isBot:true,avatarUrl:Theme.aiAvatarForRole(r.id)})):store.bots
     property bool owner: group && current.ownerId===store.currentUserId
     property var person: null
     property string previousPanel: ""

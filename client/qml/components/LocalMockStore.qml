@@ -408,8 +408,8 @@ Item {
             makeMsg("100003","陈默",uMap["100003"].avatarUrl,"陈","#5C7CFA","human","","15:19",919,"周六去湖边露营吧，有人一起吗？",""),
             makeMsg("100002","林知夏",uMap["100002"].avatarUrl,"林","#38A3A5","human","","15:19",919,"我去！帐篷和折叠椅我来带。",""),
             makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","human","","15:20",920,"那我准备吃的。",""),
-            makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","question","#1 小满","15:20",920,"五个人野餐带点什么好？",""),
-            makeMsg("role_cr","#1 小满",Theme.aiAvatarForRole("role_cr"),"AI","#2F8CEB","ai","","15:20",920,"带十个小饭团、一盒切好的水果和一壶柠檬茶吧。记得带冰袋和垃圾袋。","AI"),
+            makeMsg("100001","周浩东",uMap["100001"].avatarUrl,"周","#2F8CEB","question","小满 #1","15:20",920,"五个人野餐带点什么好？",""),
+            makeMsg("role_cr","小满 #1",Theme.aiAvatarForRole("role_cr"),"AI","#2F8CEB","ai","","15:20",920,"带十个小饭团、一盒切好的水果和一壶柠檬茶吧。记得带冰袋和垃圾袋。","AI"),
             makeMsg("100002","林知夏",uMap["100002"].avatarUrl,"林","#38A3A5","human","","15:22",922,"好，我再带张野餐垫！","")        ];
 
         // 2. 私聊 100002（林知夏）
@@ -433,9 +433,9 @@ Item {
                     "human", "", "14:10", 850,
                     "今晚想看一部轻松点的电影。", ""),
             makeMsg("100001", "周浩东", uMap["100001"].avatarUrl, "周", "#2F8CEB",
-                    "question", "#2 阿影", "14:11", 851,
+                    "question", "阿影 #2", "14:11", 851,
                     "想看有夏天气息的，有推荐吗？", ""),
-            makeMsg("role_examiner", "#2 阿影", Theme.aiAvatarForRole("role_examiner"), "考", "#38A3A5",
+            makeMsg("role_examiner", "阿影 #2", Theme.aiAvatarForRole("role_examiner"), "考", "#38A3A5",
                     "ai", "", "14:11", 851,
                     "试试《小森林》吧，夏天的田野和冰镇番茄都很治愈。", "AI 角色")
         ];
@@ -911,7 +911,7 @@ Item {
 
         var sid = root.activeSession.sessionId;
         var roleObj = String(roleIdStr || "").length > 0 ? findRoleById(roleIdStr) : null;
-        var roleName = roleObj ? "#" + (root.backend.roles.findIndex(r=>r.id===roleObj.id)+1) + " " + roleObj.name : "";
+        var roleName = roleObj ? roleObj.name + " #" + (root.backend.roles.findIndex(r=>r.id===roleObj.id)+1) : "";
 
         var tNow = nowTimeText();
         var mNow = nowEpochMinutes();

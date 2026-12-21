@@ -330,25 +330,38 @@ Json::Value opGroup(sqlite3* db, const std::string& uid, const Json::Value& req)
 Json::Value opList(sqlite3* db, const std::string& uid) {
   sqlite3_int64 me = parseId(uid);
 
-  Json::Value groups(Json::arrayValue);
-  {
-    Stmt st(db, "SELECT gid FROM group_members WHERE uid = ? ORDER BY gid");
-    st.bindInt64(1, me);
-    while (st.step()) groups.append(getGroup(db, st.colInt64(0)));
-  }
-
-  Json::Value peers(Json::arrayValue);
-  std::vector<std::string> peerUids;
+  // Return one short preview per conversation. Full history is fetched on selection.
+  auto preview = [](Json::Value& item, Stmt& st) {
+    if (st.colInt64(1) == 0) return;
+    item["lastMid"] = std::to_string(st.colInt64(1));
+    item["lastText"] = st.colText(2);
+    item["lastTs"] = static_cast<Json::Int64>(st.colInt64(3));
+  };
+  Json::Value groups(Json::arrayValue), peers(Json::arrayValue);
   {
     Stmt st(db,
-            "SELECT DISTINCT CASE WHEN sender = ? THEN target ELSE sender END "
-            "FROM messages WHERE kind = 'dm' AND (sender = ? OR target = ?) ORDER BY 1");
-    st.bindInt64(1, me);
-    st.bindInt64(2, me);
-    st.bindInt64(3, me);
-    while (st.step()) peerUids.push_back(std::to_string(st.colInt64(0)));
+      "SELECT g.gid, m.mid, substr(m.text,1,120), m.ts FROM group_members g "
+      "LEFT JOIN messages m ON m.mid=(SELECT MAX(mid) FROM messages "
+      "WHERE kind='group' AND target=g.gid) WHERE g.uid=? ORDER BY g.gid");
+    st.bindInt64(1,me);
+    while (st.step()) {
+      auto item = getGroup(db,st.colInt64(0));
+      preview(item,st);
+      groups.append(item);
+    }
   }
-  for (const auto& u : peerUids) peers.append(getUser(db, u));
+  {
+    Stmt st(db,
+      "WITH latest AS (SELECT CASE WHEN sender=?1 THEN target ELSE sender END peer, "
+      "MAX(mid) last_id FROM messages WHERE kind='dm' AND (sender=?1 OR target=?1) GROUP BY 1) "
+      "SELECT peer,m.mid,substr(m.text,1,120),m.ts FROM latest JOIN messages m ON m.mid=last_id ORDER BY peer");
+    st.bindInt64(1,me);
+    while (st.step()) {
+      auto item = getUser(db,std::to_string(st.colInt64(0)));
+      preview(item,st);
+      peers.append(item);
+    }
+  }
 
   Json::Value out;
   out["groups"] = groups;

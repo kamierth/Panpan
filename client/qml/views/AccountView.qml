@@ -45,6 +45,31 @@ Rectangle {
             background:Rectangle {radius:11;color:go.hovered?Theme.accentHover:Theme.accent}
             contentItem:Label {text:!wire.connected?"重新连接":signup?"注册并获取个人号码":"登录";color:"white";horizontalAlignment:Text.AlignHCenter;verticalAlignment:Text.AlignVCenter}
         }
-        ToolButton {Layout.alignment:Qt.AlignHCenter;text:signup?"已有账号，去登录":"注册新账号";palette.buttonText:Theme.accent;onClicked:{signup=!signup;identity.clear();pwd.clear();confirm.clear();store.notice="";identity.forceActiveFocus()}}
+        Button {
+            id: switchMode
+            Layout.fillWidth:true
+            Layout.topMargin:-6
+            implicitHeight:43
+            text:page.signup?"返回登录":"注册新账号"
+            hoverEnabled:true
+            background:Rectangle {
+                radius:11
+                color:switchMode.down?Theme.activeSurface:switchMode.hovered?Theme.hoverSurface:Theme.cardSurface
+                border.color:switchMode.hovered||switchMode.visualFocus?Theme.accent:Theme.borderControl
+            }
+            contentItem:Label {
+                text:switchMode.text
+                font.family:Theme.fontUI
+                font.pixelSize:14
+                color:Theme.accent
+                horizontalAlignment:Text.AlignHCenter
+                verticalAlignment:Text.AlignVCenter
+            }
+            onClicked:{
+                page.signup=!page.signup
+                identity.clear();pwd.clear();confirm.clear();store.notice=""
+                identity.forceActiveFocus()
+            }
+        }
     }
 }

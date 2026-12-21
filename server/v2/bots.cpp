@@ -475,8 +475,9 @@ void initBots(sqlite3* db) {
       "CREATE TRIGGER IF NOT EXISTS number_group_bot AFTER INSERT ON bots "
       "WHEN (SELECT private_ai FROM groups WHERE gid=new.gid)=0 BEGIN "
       "INSERT INTO bot_numbers(bid,gid,num) SELECT new.bid,new.gid,COALESCE(MAX(num),0)+1 FROM bot_numbers WHERE gid=new.gid; END;",
-      "CREATE VIEW IF NOT EXISTS named_bots AS SELECT b.*,CASE WHEN n.num IS NULL THEN b.name "
-      "ELSE '#' || n.num || ' ' || b.name END AS display_name FROM bots b LEFT JOIN bot_numbers n ON n.bid=b.bid;",
+      "DROP VIEW IF EXISTS named_bots;",
+      "CREATE VIEW named_bots AS SELECT b.*,CASE WHEN n.num IS NULL THEN b.name "
+      "ELSE b.name || ' #' || n.num END AS display_name FROM bots b LEFT JOIN bot_numbers n ON n.bid=b.bid;",
       nullptr};
 
   for (int i = 0; sqls[i]; ++i) {

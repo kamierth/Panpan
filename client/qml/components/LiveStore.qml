@@ -68,6 +68,7 @@ Item {
             req("list",{},r=>{
                 for(let g of r.groups)add(g,false)
                 for(let u of r.peers)add(u,false)
+                sessions=sessions.slice().sort((a,b)=>(b.lastMid||0)-(a.lastMid||0))
                 if(sessions.length && !activeSession)selectSession(sessions[0].sessionId)
             })
         })
@@ -79,6 +80,11 @@ Item {
             x={privateAI:!!v.privateAI,sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:0,lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
             sessions=sessions.concat([x])
             if(x.privateAI&&!focus)req("bots",{gid:id},d=>applyBots(sid,d.bots))
+        }
+        if(v.lastMid && Number(v.lastMid)>(x.lastMid||0)){
+            x.lastMid=Number(v.lastMid)
+            x.lastPreview=v.lastText
+            x.lastTime=Qt.formatTime(new Date(Number(v.lastTs)),"HH:mm")
         }
         if(!g){x.title=v.name;x.avatarUrl=avatar(v.avatar)}
         if(focus){selectSession(sid);entered()}
@@ -129,7 +135,12 @@ Item {
         inbox[sid]=list
         if(activeSessionId===sid)activeMessages=list
         else if(push)x.unread++
-        x.lastPreview=list[list.length-1].rawText;x.lastTime=list[list.length-1].msgTime
+        let last=list[list.length-1]
+        if(Number(last.msgId)>=(x.lastMid||0)){
+            x.lastMid=Number(last.msgId)
+            x.lastPreview=last.rawText
+            x.lastTime=last.msgTime
+        }
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&push)aiThinking=false
     }
