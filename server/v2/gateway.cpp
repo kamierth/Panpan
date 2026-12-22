@@ -410,13 +410,14 @@ private:
             op == "register" || op == "login" || op == "profile" || op == "user";
         const bool chatOp =
             op == "create" || op == "join" || op == "group" || op == "list" ||
+            op == "hideSession" || op == "restoreSession" ||
             op == "send" || op == "markRead" || op == "history" || op == "findGroup";
         const bool fileOp =
             op == "beginFile" || op == "partFile" || op == "finishFile" ||
             op == "readFile";
         const bool botOp =
             op == "bots" || op == "addBot" || op == "removeBot" || op == "askBot" ||
-            op == "createPrivateBot" || op == "botAvatar";
+            op == "createPrivateBot" || op == "botAvatar" || op == "renameBot" || op == "deletePrivateBot";
         const bool configOp = op == "testConfig" || op == "configs" || op == "saveConfig" || op == "deleteConfig";
         if (!configOp && !accountOp && !chatOp && !fileOp && !botOp) {
             sendError(t.conn, t.id, op, "未知操作");
@@ -512,7 +513,7 @@ private:
                     for(auto& c:online.collect(recipients)) if(c && c->connected()) sendJson(c,ev);
                 }
             }
-            if (op == "botAvatar" || op == "join" || op == "addBot" || op == "removeBot") {
+            if (op == "botAvatar" || op == "renameBot" || op == "join" || op == "addBot" || op == "removeBot") {
                 Json::Value lookup;
                 lookup["op"] = "group";
                 lookup["gid"] = t.req["gid"];

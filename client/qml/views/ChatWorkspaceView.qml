@@ -180,6 +180,17 @@ Rectangle {
                         width:ListView.view.width; height:visible?70:0
                         visible:(s.title+" "+s.targetId).toLowerCase().includes(search.text.trim().toLowerCase())
                         onClicked:root.choose(s.sessionId)
+                        TapHandler {
+                            enabled:!demoMode
+                            acceptedButtons:Qt.RightButton
+                            onTapped:(point,button)=>{
+                                let pos=entry.mapToItem(sessionMenu.parent,point.position.x,point.position.y)
+                                root.removing=entry.s
+                                sessionMenu.x=Math.max(6,Math.min(pos.x,sessionMenu.parent.width-sessionMenu.width-6))
+                                sessionMenu.y=Math.max(6,Math.min(pos.y,sessionMenu.parent.height-sessionMenu.height-6))
+                                sessionMenu.open()
+                            }
+                        }
                         background: Rectangle {radius:12;color:entry.s.sessionId===store.activeSessionId?Theme.activeSurface:entry.hovered?Theme.hoverSurface:"transparent"}
                         contentItem:RowLayout {
                             spacing:11
@@ -271,6 +282,54 @@ Rectangle {
             }
         }
     }
+    property var removing:null
+    property bool editingName:false
+    function confirmRemove(row){
+        removing=row
+        removal.open()
+    }
+    function saveBotName(){
+        let name=renameField.text.trim()
+        if(!name||!person?.isBot||!root.owner)return
+        let sid=store.activeSessionId,bid=person.id
+        store.req("renameBot",{gid:current.targetId,bid,name},d=>{
+            store.applyBots(sid,d.bots)
+            if(sid===store.activeSessionId && person?.id===bid)editingName=false
+        })
+    }
+    Popup {
+        id:sessionMenu;parent:Overlay.overlay;width:158;height:46;padding:5;focus:true
+        background:Rectangle {radius:10;color:Theme.cardSurface;border.color:Theme.borderHairline}
+        contentItem:ItemDelegate {
+            background:Rectangle {radius:7;color:parent.hovered?Theme.hoverSurface:"transparent"}
+            contentItem:RowLayout {
+                spacing:9
+                LucideIcon {name:"trash";implicitWidth:16;implicitHeight:16;iconColor:Theme.statusDanger}
+                LabelText {text:root.removing?.privateAI?"删除私聊 AI":"删除会话";color:Theme.statusDanger;Layout.fillWidth:true}
+            }
+            onClicked:{sessionMenu.close();removal.open()}
+        }
+    }
+    Popup {
+        id:removal;parent:Overlay.overlay;anchors.centerIn:parent;width:354;padding:22
+        modal:true;focus:true;closePolicy:Popup.CloseOnEscape
+        background:Rectangle {radius:14;color:Theme.cardSurface;border.color:Theme.borderHairline}
+        contentItem:ColumnLayout {
+            spacing:15
+            LabelText {text:(root.removing?.privateAI?"删除私聊 AI":"删除会话")+"「"+(root.removing?.title||"")+"」？";font.pixelSize:17;font.bold:true;Layout.fillWidth:true}
+            LabelText {
+                Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.textSecondary;lineHeight:1.3
+                text:root.removing?.privateAI?"将永久删除这个 AI、聊天记录和附件。模型配置会保留。此操作无法撤销。":
+                     (root.removing?.chatType==="group"?"不会退出群聊。":"不会影响对方。")+"聊天记录会保留，收到新消息后会话会重新出现。"
+            }
+            RowLayout {
+                spacing:12
+                Action {text:"取消";secondary:true;onClicked:removal.close()}
+                Action {text:root.removing?.privateAI?"永久删除":"删除会话";background:Rectangle {radius:9;color:Theme.statusDanger}
+                    onClicked:{removal.close();store.removeSession(root.removing)}}
+            }
+        }
+    }
     MessageMenu {
         id:actions
         canAsk:!root.privateAI && root.botList.length>0
@@ -300,7 +359,7 @@ Rectangle {
             if(u)openPerson(u,"");else warning="未找到该用户"
         }else store.showUser(uid)
     }
-    function openPerson(u,back){person=u;previousPanel=back;panel="person"}
+    function openPerson(u,back){editingName=false;person=u;previousPanel=back;panel="person"}
     property var foundGroup: null
     function lookupNumber(isGroup){
         let id=search.text.trim()
@@ -333,7 +392,14 @@ Rectangle {
         function onUpdatedProfile(u){if(root.person?.userId===u.userId)root.person=u}
         function onContact(person){root.openPerson(person,"")}
         function onEntered(){root.panel="";search.clear()}
-        function onAuthenticatedChanged(){root.panel="";search.clear();composer.drafts={};root.person=null}
+        function onBotsChanged(){
+            if(root.person?.isBot && root.panel==="person"){
+                let updated=store.bots.find(b=>b.id===root.person.id)
+                if(updated)root.person=updated
+            }
+            if(composer.activeRole)composer.activeRole=store.bots.find(b=>b.id===composer.activeRole.id)||null
+        }
+        function onAuthenticatedChanged(){sessionMenu.close();removal.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null}
     }
     Files.FileDialog {
         id:picker
@@ -479,7 +545,18 @@ Rectangle {
                 ColumnLayout {
                     visible:panel==="person"&&!!person;spacing:12
                     AvatarItem {source:person?.avatarUrl||"";Layout.alignment:Qt.AlignHCenter;implicitWidth:78;implicitHeight:78;circle:true;maskColor:Theme.sidebarSurface}
-                    LabelText {text:person?.name||"";Layout.alignment:Qt.AlignHCenter;font.pixelSize:18}
+                    RowLayout {
+                        visible:!editingName;Layout.alignment:Qt.AlignHCenter
+                        LabelText {text:person?.name||"";Layout.maximumWidth:215;font.pixelSize:18}
+                        Tool {visible:!!person?.isBot && root.owner && !demoMode;glyph:"edit";hint:"修改 AI 名称"
+                            onClicked:{renameField.text=person.baseName;editingName=true;renameField.forceActiveFocus();renameField.selectAll()}}
+                    }
+                    RowLayout {
+                        visible:editingName
+                        Field {id:renameField;maximumLength:24;placeholderText:"AI 名称";onAccepted:root.saveBotName();Keys.onEscapePressed:root.editingName=false}
+                        Button {text:"保存";flat:true;enabled:!!renameField.text.trim();palette.buttonText:Theme.accent;onClicked:root.saveBotName()}
+                        Tool {glyph:"close";hint:"取消";onClicked:root.editingName=false}
+                    }
                     LabelText {text:person?.isBot?(privateAI?"私聊 AI":"群聊 AI · 输入 @ 呼叫"):"个人号码  "+(person?.userId||"");Layout.alignment:Qt.AlignHCenter;color:Theme.textSecondary}
                     Action {visible:!person?.isBot && (root.group || current?.targetId!==person?.userId);text:selfProfile?"编辑资料":"发起私聊";onClicked:{if(selfProfile)root.editProfile();else if(store.openPrivateChat(person.userId)){panel="";search.clear()}}}
                     Action {visible:!!person?.isBot && !privateAI;text:"在群里提问";onClicked:{composer.setTargetRole(person);panel=""}}
@@ -491,6 +568,7 @@ Rectangle {
                             if(store.activeSessionId===sid)person=store.bots.find(b=>b.id===bid)
                         })
                     }}
+                    Action {visible:!demoMode && !!current && (person?.isBot?(privateAI && root.owner):(!group && current.targetId===person?.userId));secondary:true;danger:true;text:privateAI?"删除私聊 AI":"删除会话";onClicked:root.confirmRemove(current)}
                     Action {visible:!!person?.isBot && !privateAI && root.owner && !demoMode;secondary:true;danger:true;text:"从群里移除";onClicked:{store.changeBot("removeBot",{bid:person.id});panel="info"}}
                     Action {visible:previousPanel!=="";text:"返回群资料";secondary:true;onClicked:panel=previousPanel}
                 }
@@ -499,6 +577,7 @@ Rectangle {
                     LabelText {text:current?.title||"";font.pixelSize:18;font.bold:true}
                     RowLayout {
                         LabelText {text:"群号  "+(current?.targetId||"");color:Theme.textSecondary;Layout.fillWidth:true}
+                        Tool {visible:!demoMode;glyph:"trash";hint:"删除会话";onClicked:root.confirmRemove(current)}
                         Tool {glyph:"copy";hint:"复制群号";onClicked:backend.copyToClipboard(current.targetId)}
                     }
                     RowLayout {

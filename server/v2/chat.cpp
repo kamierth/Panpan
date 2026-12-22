@@ -335,6 +335,40 @@ Json::Value opGroup(sqlite3* db, const std::string& uid, const Json::Value& req)
   return out;
 }
 
+// Removing a conversation affects one user's list only. New traffic reopens it.
+Json::Value opVisibility(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  const auto me = parseId(uid);
+  const auto target = parseId(req.get("target","").asString());
+  const auto kind = req.get("kind","").asString();
+  if (kind == "group") {
+    if (!isMember(db,target,me) || getGroup(db,target)["privateAI"].asBool())
+      throw std::invalid_argument("请选择普通群聊");
+  } else if (kind == "dm") {
+    getUser(db,std::to_string(target));
+  } else throw std::invalid_argument("无效会话");
+
+  if (req["op"].asString()=="restoreSession") {
+    Stmt show(db,"DELETE FROM hidden_sessions WHERE uid=? AND kind=? AND target=?");
+    show.bindInt64(1,me);
+    show.bindText(2,kind);
+    show.bindInt64(3,target);
+    show.exec();
+  } else {
+    Tx tx(db);
+    for (const char* sql : {
+        "INSERT OR REPLACE INTO hidden_sessions SELECT ?,?,?,COALESCE(MAX(mid),0) FROM messages",
+        "INSERT OR REPLACE INTO read_state SELECT ?,?,?,COALESCE(MAX(mid),0) FROM messages"}) {
+      Stmt hide(db,sql);
+      hide.bindInt64(1,me);
+      hide.bindText(2,kind);
+      hide.bindInt64(3,target);
+      hide.exec();
+    }
+    tx.commit();
+  }
+  return Json::Value(Json::objectValue);
+}
+
 Json::Value opMarkRead(sqlite3* db, const std::string& uid, const Json::Value& req) {
   const auto me = parseId(uid);
   const auto target = parseId(req.get("target","").asString());
@@ -363,6 +397,14 @@ Json::Value opMarkRead(sqlite3* db, const std::string& uid, const Json::Value& r
 Json::Value opList(sqlite3* db, const std::string& uid) {
   sqlite3_int64 me = parseId(uid);
 
+  auto hidden = [&](Stmt& row, const std::string& kind) {
+    Stmt check(db,"SELECT 1 FROM hidden_sessions WHERE uid=? AND kind=? AND target=? AND last_mid>=?");
+    check.bindInt64(1,me);
+    check.bindText(2,kind);
+    check.bindInt64(3,row.colInt64(0));
+    check.bindInt64(4,row.colInt64(1));
+    return check.step();
+  };
   // Return one short preview per conversation. Full history is fetched on selection.
   auto preview = [&](Json::Value& item, Stmt& st, bool group) {
     item["unread"] = 0;
@@ -393,6 +435,7 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
       "WHERE kind='group' AND target=g.gid) WHERE g.uid=? ORDER BY g.gid");
     st.bindInt64(1,me);
     while (st.step()) {
+      if (hidden(st,"group")) continue;
       auto item = getGroup(db,st.colInt64(0));
       preview(item,st,true);
       groups.append(item);
@@ -405,6 +448,7 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
       "SELECT peer,m.mid,substr(m.text,1,120),m.ts FROM latest JOIN messages m ON m.mid=last_id ORDER BY peer");
     st.bindInt64(1,me);
     while (st.step()) {
+      if (hidden(st,"dm")) continue;
       auto item = getUser(db,std::to_string(st.colInt64(0)));
       preview(item,st,false);
       peers.append(item);
@@ -569,6 +613,8 @@ void initChat(sqlite3* db) {
       "text TEXT NOT NULL,"
       "ts INTEGER NOT NULL"
       ");",
+      "CREATE TABLE IF NOT EXISTS hidden_sessions(uid INTEGER, kind TEXT, target INTEGER,"
+      "last_mid INTEGER NOT NULL, PRIMARY KEY(uid,kind,target));",
       "CREATE TABLE IF NOT EXISTS read_state(uid INTEGER, kind TEXT, target INTEGER,"
       "last_mid INTEGER NOT NULL, PRIMARY KEY(uid,kind,target));",
       // A single migration watermark keeps pre-upgrade history read.
@@ -625,6 +671,7 @@ Json::Value chat(sqlite3* db, const std::string& uid,
     return result;
   }
   if (op == "group") return opGroup(db, uid, req);
+  if (op == "hideSession" || op == "restoreSession") return opVisibility(db,uid,req);
   if (op == "markRead") return opMarkRead(db, uid, req);
   if (op == "list") return opList(db, uid);
   if (op == "send") return opSend(db, uid, req, recipients);

@@ -323,6 +323,53 @@ Json::Value opRemoveBot(sqlite3* db, const std::string& uid, const Json::Value& 
   return listBots(db, uid, req);
 }
 
+Json::Value opRenameBot(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  const auto gid = parseId(req.get("gid", "").asString());
+  const auto bid = parseId(req.get("bid", "").asString());
+  if (groupOwner(db, gid) != parseId(uid))
+    throw std::invalid_argument("仅创建者可修改 AI 名称");
+  const auto name = trim(req.get("name", "").asString());
+  const int len = utf8Len(name);
+  if (len < 1 || len > kBotNameMax || name.find_first_of("\r\n") != std::string::npos)
+    throw std::invalid_argument("AI 名称需为 1-24 个字符，不能换行");
+
+  Tx tx(db);
+  Stmt bot(db, "UPDATE bots SET name=? WHERE gid=? AND bid=?");
+  bot.bindText(1,name);
+  bot.bindInt64(2,gid);
+  bot.bindInt64(3,bid);
+  bot.exec();
+  if (!sqlite3_changes(db)) throw std::invalid_argument("AI 不存在");
+  Stmt title(db, "UPDATE groups SET name=? WHERE gid=? AND private_ai=1");
+  title.bindText(1,name);
+  title.bindInt64(2,gid);
+  title.exec();
+  tx.commit();
+  return listBots(db,uid,req);
+}
+
+Json::Value opDeletePrivateBot(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  const auto gid = parseId(req.get("gid","").asString());
+  if (groupOwner(db,gid) != parseId(uid) || !isPrivateGroup(db,gid))
+    throw std::invalid_argument("只能删除自己创建的私聊 AI");
+  Tx tx(db);
+  // Older clients could upload files to AI chats. Remove their chunks too.
+  for (const char* sql : {
+      "DELETE FROM file_parts WHERE fid IN (SELECT fid FROM files WHERE kind='group' AND target=?)",
+      "DELETE FROM files WHERE kind='group' AND target=?",
+      "DELETE FROM messages WHERE kind='group' AND target=?",
+      "DELETE FROM read_state WHERE kind='group' AND target=?",
+      "DELETE FROM bots WHERE gid=?",
+      "DELETE FROM group_members WHERE gid=?",
+      "DELETE FROM groups WHERE gid=? AND private_ai=1"}) {
+    Stmt del(db,sql);
+    del.bindInt64(1,gid);
+    del.exec();
+  }
+  tx.commit();
+  return Json::Value(Json::objectValue);
+}
+
 // botAvatar：仅群主（私密群即本人）可修改机器人头像。
 Json::Value opBotAvatar(sqlite3* db, const std::string& uid, const Json::Value& req) {
   sqlite3_int64 me = parseId(uid);
@@ -515,6 +562,8 @@ Json::Value bots(sqlite3* db, const std::string& uid, const Json::Value& req,
   if (op == "bots") return listBots(db, uid, req);
   if (op == "addBot") return opAddBot(db, uid, req);
   if (op == "removeBot") return opRemoveBot(db, uid, req);
+  if (op == "renameBot") return opRenameBot(db, uid, req);
+  if (op == "deletePrivateBot") return opDeletePrivateBot(db, uid, req);
   if (op == "botAvatar") return opBotAvatar(db, uid, req);
   if (op == "createPrivateBot") return opCreatePrivateBot(db, uid, req);
   if (op == "askBot") return opAskBot(db, uid, req, recipients);

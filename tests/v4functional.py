@@ -39,6 +39,19 @@ async def main():
         assert await b.wait_push(lambda e:e["type"]=="profileChanged" and e["user"]["avatar"]=="user_02")
         assert (await b.call("history", kind="dm", target=ua))["messages"][0]["avatar"]=="user_02"
         print("PASS profile push and history")
+        await b.call("hideSession",kind="dm",target=ua)
+        assert not (await b.call("list"))["peers"]
+        assert (await a.call("list"))["peers"]
+        async with V2Client(url) as again:
+            await again.call("login",uid=ub,password=password)
+            assert not (await again.call("list"))["peers"]
+            await again.call("restoreSession",kind="dm",target=ua)
+            assert (await again.call("list"))["peers"][0]["unread"]==0
+        await b.call("hideSession",kind="dm",target=ua)
+        await a.call("send",kind="dm",target=ub,text="重新显示")
+        assert (await b.call("list"))["peers"][0]["unread"]==1
+        assert len((await b.call("history",kind="dm",target=ua))["messages"])==4
+        print("PASS per-user DM removal, relogin, restore and new message")
         key = os.getenv("DEEPSEEK_API_KEY") if "--live" in sys.argv else secrets.token_hex(18)
         assert key
         config = dict(name="test", provider="deepseek", model="deepseek-flash", effort="none")
@@ -79,6 +92,22 @@ async def main():
             reply = await a.wait_push(lambda e:e["type"]=="error" or e.get("message",{}).get("from")=="-"+bid, timeout=75)
             assert reply and reply["type"]=="message", str(reply)[:140]
             print("PASS configured live reply")
+        await b.expect_error("renameBot",gid=gid,bid=bid,name="别人的")
+        await b.expect_error("deletePrivateBot",gid=gid)
+        await a.expect_error("hideSession",kind="group",target=gid)
+        await a.expect_error("renameBot",gid=gid,bid=bid,name="  ")
+        await a.expect_error("renameBot",gid=gid,bid=bid,name="长"*25)
+        renamed=await a.call("renameBot",gid=gid,bid=bid,name="新名字")
+        assert renamed["bots"][0]["displayName"]=="新名字"
+        assert (await a.call("list"))["groups"][0]["name"]=="新名字"
+        if "--live" in sys.argv:
+            assert (await a.call("history",kind="group",target=gid))["messages"][-1]["name"]=="新名字"
+        await a.call("deletePrivateBot",gid=gid)
+        assert not (await a.call("list"))["groups"]
+        await a.expect_error("history",kind="group",target=gid)
+        await a.expect_error("bots",gid=gid)
+        assert (await a.call("configs"))["configs"][0]["cid"]==cid
+        print("PASS private AI rename, owner-only deletion, preserved config")
         group = (await a.call("create", name="群"))["group"]["gid"]
         await a.call("send",kind="group",target=group,text="入群前")
         await b.call("join", gid=group)
@@ -109,6 +138,20 @@ async def main():
         await b.call("send",kind="group",target=group,text="最新群消息")
         assert any(g["gid"]==group and g["lastText"]=="最新群消息" for g in (await a.call("list"))["groups"])
         print("PASS group bot ownership and persistent numbering")
+        target=again[1]["bid"]
+        await a.expect_error("deletePrivateBot",gid=group)
+        await b.expect_error("renameBot",gid=group,bid=target,name="错")
+        await a.call("renameBot",gid=group,bid=target,name="海星")
+        rows=(await b.call("bots",gid=group))["bots"]
+        assert [x["displayName"] for x in rows]==["小鱼 #2","海星 #3"]
+        assert rows[1]["bid"]==target
+        await b.call("hideSession",kind="group",target=group)
+        assert not (await b.call("list"))["groups"]
+        assert (await a.call("list"))["groups"][0]["gid"]==group
+        assert len((await b.call("group",gid=group))["members"])==2
+        await a.call("send",kind="group",target=group,text="仍是成员")
+        assert (await b.call("list"))["groups"][0]["unread"]==1
+        print("PASS group rename stable number, hide without leaving")
 
 
 if __name__ == "__main__":

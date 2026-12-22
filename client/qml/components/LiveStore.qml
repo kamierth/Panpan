@@ -37,16 +37,20 @@ Item {
         let row=sessions.find(x=>x.sessionId===sid)
         if(!row)return
         if(row.privateAI && list.length){
+            row.title=list[0].name
+            row.avatarFallback=row.title.slice(0,1)
             row.avatarUrl=avatar(list[0].avatar,list[0].provider)
+            if(activeSessionId===sid)activeSession=Object.assign({},row)
             sessions=sessions.slice()
         }
         if(sid!==activeSessionId)return
-        bots=list.map(b=>({id:b.bid,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0"}))
+        bots=list.map(b=>({id:b.bid,baseName:b.name,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0"}))
         for(let b of bots)updateFaces("-"+b.id,b.name,b.avatarUrl)
     }
     property string notice: ""
     property var pending: ({})
     property var inbox: ({})
+    property var awaitingSession: ({})
     property string transfer: ""
     property bool aiThinking: false
     property string aiThinkingRole: ""
@@ -87,8 +91,24 @@ Item {
             x.lastTime=Qt.formatTime(new Date(Number(v.lastTs)),"HH:mm")
         }
         if(!g){x.title=v.name;x.avatarUrl=avatar(v.avatar)}
-        if(focus){selectSession(sid);entered()}
+        if(focus){
+            if(!x.privateAI)req("restoreSession",{kind:g?"group":"dm",target:id})
+            selectSession(sid);entered()
+        }
         return x
+    }
+    function removeSession(x){
+        let sid=x.sessionId
+        let args=x.privateAI?{gid:x.targetId}:{kind:x.chatType==="group"?"group":"dm",target:x.targetId}
+        req(x.privateAI?"deletePrivateBot":"hideSession",args,()=>{
+            sessions=sessions.filter(r=>r.sessionId!==sid)
+            delete inbox[sid]
+            if(activeSessionId===sid){
+                activeSessionId="";activeSession=null;activeGroupMembers=[]
+                activeMessages=[];bots=[];aiThinking=false
+            }
+            entered()
+        })
     }
     function openPrivateChat(uid){
         if(uid===currentUserId){notice="这是你自己的号码";return false}
@@ -141,7 +161,25 @@ Item {
         let target=dm?(own?m.target:m.from):m.target
         let sid=(dm?"dm_":"group_")+target
         let x=sessions.find(r=>r.sessionId===sid)
-        if(!x&&dm&&!own)x=add({uid:m.from,name:m.name,avatar:m.avatar},false)
+        if(!x&&push){
+            // A new message can bring back a previously hidden conversation.
+            if(awaitingSession[sid]){
+                awaitingSession[sid].push(m)
+                return
+            }
+            awaitingSession[sid]=[]
+            req("list",{},r=>{
+                let buffered=awaitingSession[sid]||[]
+                delete awaitingSession[sid]
+                let entry=dm?r.peers.find(u=>u.uid===target):r.groups.find(g=>g.gid===target)
+                if(entry&&!sessions.some(v=>v.sessionId===sid)){
+                    let fresh=add(entry,false)
+                    sessions=[fresh].concat(sessions.filter(v=>v!==fresh))
+                    for(let next of buffered)if(Number(next.mid)>fresh.lastMid)receive(next,true)
+                }
+            })
+            return
+        }
         if(!x)return
         let list=inbox[sid]||[]
         if(list.some(row=>row.msgId===m.mid))return
@@ -177,7 +215,7 @@ Item {
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
-        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};pending={};aiThinking=false;transfer=""
+        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};pending={};aiThinking=false;transfer=""
     }
     function logout(){reset();wire.close();retry.restart()}
     Timer{id:retry;interval:1200;onTriggered:if(!demoMode&&!wire.connected)wire.open()}
@@ -195,6 +233,8 @@ Item {
             if(msg.type==="profileChanged"){s.profileChanged(msg.user);return}
             if(msg.type==="groupChanged"){
                 if(s.activeSession?.chatType==="group" && s.activeSession.targetId===msg.gid)s.refreshGroup()
+                else if(s.sessions.some(x=>x.privateAI && x.targetId===msg.gid))
+                    s.req("bots",{gid:msg.gid},d=>s.applyBots("group_"+msg.gid,d.bots))
                 return
             }
             if(msg.type==="message"){s.receive(msg.message,true);return}
