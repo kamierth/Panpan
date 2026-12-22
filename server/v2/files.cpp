@@ -327,6 +327,9 @@ Json::Value opBegin(sqlite3* db, const std::string& uid, const Json::Value& req)
   } else {
     if (!isMember(db, target, me))
       throw std::invalid_argument("非群成员，无法发送文件");
+    Stmt ai(db, "SELECT 1 FROM groups WHERE gid=? AND private_ai=1");
+    ai.bindInt64(1, target);
+    if (ai.step()) throw std::invalid_argument("AI 私聊暂不支持图片和文件");
   }
 
   cleanupExpired(db);

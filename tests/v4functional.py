@@ -1,4 +1,4 @@
-"""Test only on a disposable database. --live makes one model call via the server."""
+"""Test only on a disposable database. --live makes model calls via the server."""
 import asyncio
 import os
 import secrets
@@ -9,8 +9,9 @@ from v2client import V2Client
 async def main():
     url = os.getenv("RELAY_TEST_URL", "ws://127.0.0.1:8091/v2/ws")
     async with V2Client(url) as a, V2Client(url) as b:
+        password = secrets.token_hex(12)
         async def register(client, name):
-            return (await client.call("register", name=name, password=secrets.token_hex(12), avatar="default"))["user"]["uid"]
+            return (await client.call("register", name=name, password=password, avatar="default"))["user"]["uid"]
         ua, ub = await register(a, "甲"), await register(b, "乙")
         await a.call("send", kind="dm", target=ub, text="在吗")
         for client, peer in ((b,ua),(a,ub)):
@@ -19,6 +20,21 @@ async def main():
         await b.call("send",kind="dm",target=ua,text="在的")
         assert (await a.call("list"))["peers"][0]["lastText"]=="在的"
         print("PASS initial DM previews in both directions")
+        row=(await b.call("list"))["peers"][0]
+        assert row["unread"]==1
+        older=row["lastMid"]
+        await a.call("send",kind="dm",target=ub,text="第二条")
+        async with V2Client(url) as again:
+            await again.call("login",uid=ub,password=password)
+            latest=(await again.call("list"))["peers"][0]
+            assert latest["unread"]==2
+            await again.call("markRead",kind="dm",target=ua,mid=older)
+            assert (await again.call("list"))["peers"][0]["unread"]==1
+            await again.call("markRead",kind="dm",target=ua,mid=latest["lastMid"])
+            await again.call("markRead",kind="dm",target=ua,mid=older)
+        assert (await b.call("list"))["peers"][0]["unread"]==0
+        assert (await a.call("list"))["peers"][0]["unread"]==1
+        print("PASS persistent unread and monotonic reads")
         await a.call("profile", name="新名字", avatar="user_02")
         assert await b.wait_push(lambda e:e["type"]=="profileChanged" and e["user"]["avatar"]=="user_02")
         assert (await b.call("history", kind="dm", target=ua))["messages"][0]["avatar"]=="user_02"
@@ -44,6 +60,11 @@ async def main():
         assert private["group"]["privateAI"]
         assert private["bots"][0]["provider"]=="deepseek"
         gid = private["group"]["gid"]
+        for image in (True, False):
+            error = await a.expect_error("beginFile", kind="group",target=gid,
+                                         name="test.png" if image else "test.txt",size=32,image=image)
+            assert "AI 私聊" in error
+        print("PASS private AI rejects pictures and files")
         bid = private["bots"][0]["bid"]
         for op in ["join", "findGroup", "group", "bots"]:
             await b.expect_error(op, gid=gid)
@@ -59,7 +80,16 @@ async def main():
             assert reply and reply["type"]=="message", str(reply)[:140]
             print("PASS configured live reply")
         group = (await a.call("create", name="群"))["group"]["gid"]
+        await a.call("send",kind="group",target=group,text="入群前")
         await b.call("join", gid=group)
+        assert (await b.call("list"))["groups"][0]["unread"]==0
+        sent=await a.call("send",kind="group",target=group,text="入群后")
+        await b.call("join", gid=group)
+        assert (await b.call("list"))["groups"][0]["unread"]==1
+        await b.expect_error("markRead",kind="group",target=group,mid=older)
+        await b.call("markRead",kind="group",target=group,mid=sent["message"]["mid"])
+        assert (await b.call("list"))["groups"][0]["unread"]==0
+        print("PASS group read progress and membership")
         bid = (await a.call("addBot", gid=group, **bot))["bots"][0]["bid"]
         await b.expect_error("botAvatar", gid=group, bid=bid, avatar="default")
         await a.call("botAvatar", gid=group, bid=bid, avatar="default")

@@ -27,6 +27,7 @@ int main(int argc, char *argv[])
     QIcon appIcon(QStringLiteral(":/ui/assets/brand/RelayChat.ico"));
     if (appIcon.isNull()) appIcon = QIcon(QStringLiteral(":/ui/assets/brand/icon.png"));
     app.setWindowIcon(appIcon);
+    app.setApplicationDisplayName(QStringLiteral("Panpan"));
     if (app.platformName() == "offscreen")
         QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
 

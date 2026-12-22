@@ -1,10 +1,10 @@
-# RelayChat · 轻聊
+# Panpan
 
-轻聊是用 Qt Quick 编写的桌面聊天软件。你可以通过个人号码私聊，通过群号加入群聊，发送文字、图片与文件。群主可以为群聊添加带自定义头像和性格的 AI。成员输入 @ 选择 AI 提问，群内所有人都能看到回答。
+Panpan 是用 Qt Quick 编写的桌面聊天软件。你可以通过个人号码私聊，通过群号加入群聊，发送文字、图片与文件。AI 私聊目前仅支持文字。群主可以为群聊添加带自定义头像和性格的 AI。成员输入 @ 选择 AI 提问，群内所有人都能看到回答。
 
 ## 本机启动
 
-先按下文启动服务端，再打开 `build/desktop-v4/RelayChat.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。旧版网页仍使用独立的访客房间，不能与桌面账号互聊。
+先按下文启动服务端，再打开 `build/desktop-v4/Panpan.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。旧版网页仍使用独立的访客房间，不能与桌面账号互聊。
 
 ### 重新构建桌面端
 
@@ -15,8 +15,8 @@ $env:Path = "D:/Qt/Tools/mingw1510_64/bin;D:/Qt/Tools/Ninja;D:/Qt/Tools/CMake_64
 cmake -S client -B build/qt -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=D:/Qt/6.12.1/mingw_64
 cmake --build build/qt --parallel 4
 New-Item -ItemType Directory -Force build/desktop-v4 | Out-Null
-Copy-Item build/qt/RelayChat.exe build/desktop-v4/
-windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-system-d3d-compiler build/desktop-v4/RelayChat.exe
+Copy-Item build/qt/Panpan.exe build/desktop-v4/
+windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-system-d3d-compiler build/desktop-v4/Panpan.exe
 ```
 
 ### 启动服务端
@@ -30,7 +30,7 @@ wsl.exe -e bash run.sh
 
 若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。服务重启后，网页版访客房间会清空。
 
-打开 [轻聊](http://127.0.0.1:8090/)。在两个浏览器窗口中输入相同房间和不同昵称。不配置密钥也能聊天。使用真实 AI 会产生 API 费用，默认模型 deepseek-flash。
+打开 [Panpan](http://127.0.0.1:8090/)。在两个浏览器窗口中输入相同房间和不同昵称。不配置密钥也能聊天。使用真实 AI 会产生 API 费用，默认模型 deepseek-flash。
 
 ## AI 私聊和模型设置
 

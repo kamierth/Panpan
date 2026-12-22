@@ -231,6 +231,19 @@ public:
         return true;
     }
 
+    // Only drain adjacent sends already waiting. Never delay an isolated message.
+    std::vector<Task> takeSends(Task& first) {
+        std::vector<Task> batch;
+        std::lock_guard<std::mutex> lk(m_);
+        if (q_.empty() || q_.front().op != "send") return batch;
+        batch.push_back(std::move(first));
+        while (batch.size()<32 && !q_.empty() && q_.front().op=="send") {
+            batch.push_back(std::move(q_.front()));
+            q_.pop_front();
+        }
+        return batch;
+    }
+
     // 阻塞取任务；stop 后先排空剩余任务，再返回 false。
     bool pop(Task& out) {
         std::unique_lock<std::mutex> lk(m_);
@@ -340,10 +353,52 @@ private:
                 }
                 if (t.kind == Task::Kind::BotReply)
                     processBotReply(t);
-                else
+                else if (t.op=="send") {
+                    auto batch=queue.takeSends(t);
+                    if (batch.empty()) process(t);
+                    else processSends(batch);
+                } else
                     process(t);
             }
         });
+    }
+
+    void processSends(const std::vector<Task>& batch) {
+        struct Result {
+            Json::Value data;
+            std::vector<std::string> recipients;
+            std::string error;
+        };
+        std::vector<Result> results(batch.size());
+        try {
+            execSql(db,"BEGIN IMMEDIATE");
+            for (size_t i=0; i<batch.size(); ++i) {
+                const auto& t=batch[i];
+                auto& r=results[i];
+                auto sess=t.conn->getContext<Session>();
+                auto uid=sess ? sess->uidLocked() : std::string();
+                if (uid.empty()) { r.error="请先登录"; continue; }
+                try {
+                    // opSend validates before its single INSERT.
+                    r.data=relay::chat(db,uid,t.req,r.recipients);
+                } catch (const std::invalid_argument& e) {
+                    r.error=e.what();
+                }
+            }
+            execSql(db,"COMMIT");
+        } catch (...) {
+            sqlite3_exec(db,"ROLLBACK",nullptr,nullptr,nullptr);
+            for (auto& r:results) r.error="服务器内部错误";
+        }
+        for (size_t i=0; i<batch.size(); ++i) {
+            const auto& t=batch[i];
+            const auto& r=results[i];
+            if (!r.error.empty()) sendError(t.conn,t.id,t.op,r.error);
+            else {
+                sendOk(t.conn,t.id,t.op,r.data);
+                broadcast(r.data["message"],r.recipients);
+            }
+        }
     }
 
     void process(const Task& t) {
@@ -355,7 +410,7 @@ private:
             op == "register" || op == "login" || op == "profile" || op == "user";
         const bool chatOp =
             op == "create" || op == "join" || op == "group" || op == "list" ||
-            op == "send" || op == "history" || op == "findGroup";
+            op == "send" || op == "markRead" || op == "history" || op == "findGroup";
         const bool fileOp =
             op == "beginFile" || op == "partFile" || op == "finishFile" ||
             op == "readFile";

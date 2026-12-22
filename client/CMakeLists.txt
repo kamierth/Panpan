@@ -80,6 +80,7 @@ if(WIN32)
 endif()
 
 set_target_properties(RelayChat PROPERTIES
+    OUTPUT_NAME Panpan
     WIN32_EXECUTABLE TRUE
 )
 

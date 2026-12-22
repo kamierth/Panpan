@@ -13,7 +13,7 @@ ApplicationWindow {
     height: 700
     minimumWidth: 620
     minimumHeight: 500
-    title: "轻聊 RelayChat"
+    title: "Panpan"
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
 

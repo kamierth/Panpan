@@ -137,7 +137,7 @@ Rectangle {
                         spacing: 2
 
                         Text {
-                            text: root.authMode === "login" ? "登录轻聊 RelayChat" : "注册轻聊新账号"
+                            text: root.authMode === "login" ? "登录 Panpan" : "注册 Panpan新账号"
                             color: Theme.textPrimary
                             font.family: Theme.fontUI
                             font.pixelSize: 16

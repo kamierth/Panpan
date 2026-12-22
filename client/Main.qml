@@ -9,7 +9,7 @@ ApplicationWindow {
     height: 720
     minimumWidth: 900
     minimumHeight: 620
-    title: "轻聊 · RelayChat"
+    title: "Panpan"
     color: "#F7F4EE"
 
     readonly property string uiFont: "Microsoft YaHei UI"
@@ -355,7 +355,7 @@ ApplicationWindow {
                             ColumnLayout {
                                 spacing: 0
                                 Text {
-                                    text: "轻聊"
+                                    text: "Panpan"
                                     color: "#FFFFFF"
                                     font.family: window.uiFont
                                     font.pixelSize: 22
@@ -527,7 +527,7 @@ ApplicationWindow {
                         Item { Layout.preferredHeight: 8 }
                         Text {
                             Layout.fillWidth: true
-                            text: "填写昵称和房间名，立即开始轻聊。"
+                            text: "填写昵称和房间名，立即开始聊天。"
                             color: "#7B8781"
                             font.family: window.uiFont
                             font.pixelSize: 13
@@ -816,7 +816,7 @@ ApplicationWindow {
                         ColumnLayout {
                             spacing: 0
                             Text {
-                                text: "轻聊"
+                                text: "Panpan"
                                 color: "#FFFFFF"
                                 font.family: window.uiFont
                                 font.pixelSize: 21

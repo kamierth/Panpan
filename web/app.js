@@ -289,7 +289,7 @@
   function showJoinView() {
     els.chatView.hidden = true;
     els.joinView.hidden = false;
-    document.title = 'RelayChat 轻聊';
+    document.title = 'Panpan';
     setTimeout(() => {
       try {
         els.joinName.focus();

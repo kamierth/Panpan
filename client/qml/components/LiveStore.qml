@@ -69,7 +69,7 @@ Item {
                 for(let g of r.groups)add(g,false)
                 for(let u of r.peers)add(u,false)
                 sessions=sessions.slice().sort((a,b)=>(b.lastMid||0)-(a.lastMid||0))
-                if(sessions.length && !activeSession)selectSession(sessions[0].sessionId)
+                if(sessions.length && !activeSession && !sessions[0].unread)selectSession(sessions[0].sessionId)
             })
         })
     }
@@ -77,7 +77,7 @@ Item {
         let g=!!v.gid, id=g?v.gid:v.uid, sid=(g?"group_":"dm_")+id
         let x=sessions.find(row=>row.sessionId===sid)
         if(!x){
-            x={privateAI:!!v.privateAI,sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:0,lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
+            x={privateAI:!!v.privateAI,sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:Number(v.unread||0),lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
             sessions=sessions.concat([x])
             if(x.privateAI&&!focus)req("bots",{gid:id},d=>applyBots(sid,d.bots))
         }
@@ -111,12 +111,29 @@ Item {
     function selectSession(sid){
         let x=sessions.find(r=>r.sessionId===sid)
         if(!x)return
-        x.unread=0;sessions=sessions.slice()
         activeSession=x;activeSessionId=sid;activeGroupMembers=[];bots=[]
         activeMessages=inbox[sid]||[]
         refreshGroup()
         req("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
             for(let m of d.messages)receive(m,false)
+            if(activeSessionId===sid)markVisible()
+        })
+    }
+    Connections {
+        target: Qt.application
+        function onStateChanged(){s.markVisible()}
+    }
+    function markVisible(){
+        let x=activeSession
+        if(!x || !activeMessages.length || Qt.application.state!==Qt.ApplicationActive)return
+        let mid=activeMessages[activeMessages.length-1].msgId
+        if(Number(mid)<=Number(x.readMid||0)||x.pendingRead)return
+        x.pendingRead=true
+        req("markRead",{kind:x.chatType==="group"?"group":"dm",target:x.targetId,mid:String(mid)},()=>{
+            x.pendingRead=false
+            x.readMid=mid
+            if(Number(mid)>=Number(x.lastMid||0)){x.unread=0;sessions=sessions.slice()}
+            if(activeSessionId===x.sessionId)markVisible()
         })
     }
     function receive(m,push){
@@ -134,13 +151,14 @@ Item {
         list=list.concat([row]).sort((a,b)=>Number(a.msgId)-Number(b.msgId)).slice(-500)
         inbox[sid]=list
         if(activeSessionId===sid)activeMessages=list
-        else if(push)x.unread++
+        if(push&&!own&&(activeSessionId!==sid||Qt.application.state!==Qt.ApplicationActive))x.unread++
         let last=list[list.length-1]
         if(Number(last.msgId)>=(x.lastMid||0)){
             x.lastMid=Number(last.msgId)
             x.lastPreview=last.rawText
             x.lastTime=last.msgTime
         }
+        if(push&&!own&&activeSessionId===sid)markVisible()
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&push)aiThinking=false
     }

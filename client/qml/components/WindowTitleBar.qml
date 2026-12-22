@@ -50,7 +50,7 @@ Rectangle {
         }
 
         Text {
-            text: "轻聊 RelayChat"
+            text: "Panpan"
             color: Theme.textPrimary
             font.family: Theme.fontUI
             font.pixelSize: 12

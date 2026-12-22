@@ -309,6 +309,14 @@ Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req) 
     ins.bindInt64(1, gid);
     ins.bindInt64(2, me);
     ins.exec();
+    if (sqlite3_changes(db)) {
+      Stmt initial(db, "INSERT OR IGNORE INTO read_state SELECT ?,'group',?,COALESCE(MAX(mid),0) "
+                       "FROM messages WHERE kind='group' AND target=?");
+      initial.bindInt64(1,me);
+      initial.bindInt64(2,gid);
+      initial.bindInt64(3,gid);
+      initial.exec();
+    }
     tx.commit();
   }
   Json::Value out;
@@ -327,12 +335,52 @@ Json::Value opGroup(sqlite3* db, const std::string& uid, const Json::Value& req)
   return out;
 }
 
+Json::Value opMarkRead(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  const auto me = parseId(uid);
+  const auto target = parseId(req.get("target","").asString());
+  const auto mid = parseId(req.get("mid","").asString());
+  const auto kind = req.get("kind","").asString();
+  if (kind != "group" && kind != "dm") throw std::invalid_argument("无效会话");
+  if (kind == "group" && !isMember(db,target,me)) throw std::invalid_argument("非群成员");
+  Stmt check(db, "SELECT 1 FROM messages WHERE mid=?1 AND kind=?2 AND "
+                 "((kind='group' AND target=?3) OR (kind='dm' AND "
+                 "((sender=?4 AND target=?3) OR (sender=?3 AND target=?4))))");
+  check.bindInt64(1,mid);
+  check.bindText(2,kind);
+  check.bindInt64(3,target);
+  check.bindInt64(4,me);
+  if (!check.step()) throw std::invalid_argument("消息不属于该会话");
+  Stmt save(db, "INSERT INTO read_state VALUES(?,?,?,?) ON CONFLICT(uid,kind,target) "
+                "DO UPDATE SET last_mid=excluded.last_mid WHERE excluded.last_mid>last_mid");
+  save.bindInt64(1,me);
+  save.bindText(2,kind);
+  save.bindInt64(3,target);
+  save.bindInt64(4,mid);
+  save.exec();
+  return Json::Value(Json::objectValue);
+}
+
 Json::Value opList(sqlite3* db, const std::string& uid) {
   sqlite3_int64 me = parseId(uid);
 
   // Return one short preview per conversation. Full history is fetched on selection.
-  auto preview = [](Json::Value& item, Stmt& st) {
+  auto preview = [&](Json::Value& item, Stmt& st, bool group) {
+    item["unread"] = 0;
     if (st.colInt64(1) == 0) return;
+    Stmt pos(db,"SELECT last_mid FROM read_state WHERE (uid=? AND kind=? AND target=?) "
+                "OR (uid=0 AND kind='migration' AND target=0) ORDER BY uid DESC LIMIT 1");
+    pos.bindInt64(1,me);
+    pos.bindText(2,group?"group":"dm");
+    pos.bindInt64(3,st.colInt64(0));
+    if (pos.step() && pos.colInt64(0)<st.colInt64(1)) {
+      Stmt count(db, group ?
+        "SELECT count(*) FROM messages WHERE kind='group' AND target=? AND sender<>? AND mid>?" :
+        "SELECT count(*) FROM messages WHERE kind='dm' AND sender=? AND target=? AND mid>?");
+      count.bindInt64(1,st.colInt64(0));
+      count.bindInt64(2,me);
+      count.bindInt64(3,pos.colInt64(0));
+      if (count.step()) item["unread"]=static_cast<Json::Int64>(count.colInt64(0));
+    }
     item["lastMid"] = std::to_string(st.colInt64(1));
     item["lastText"] = st.colText(2);
     item["lastTs"] = static_cast<Json::Int64>(st.colInt64(3));
@@ -346,7 +394,7 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
     st.bindInt64(1,me);
     while (st.step()) {
       auto item = getGroup(db,st.colInt64(0));
-      preview(item,st);
+      preview(item,st,true);
       groups.append(item);
     }
   }
@@ -358,7 +406,7 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
     st.bindInt64(1,me);
     while (st.step()) {
       auto item = getUser(db,std::to_string(st.colInt64(0)));
-      preview(item,st);
+      preview(item,st,false);
       peers.append(item);
     }
   }
@@ -407,7 +455,7 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
   const std::int64_t ts = nowMs();
   sqlite3_int64 mid = 0;
   {
-    Tx tx(db);
+    // Single INSERT is atomic on its own or part of a gateway batch.
     Stmt ins(db,
              "INSERT INTO messages(kind, target, sender, name, avatar, text, ts) "
              "VALUES(?, ?, ?, ?, ?, ?, ?)");
@@ -420,7 +468,6 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
     ins.bindInt64(7, ts);
     ins.exec();
     mid = sqlite3_last_insert_rowid(db);
-    tx.commit();
   }
 
   recipients = std::move(tos);
@@ -522,6 +569,10 @@ void initChat(sqlite3* db) {
       "text TEXT NOT NULL,"
       "ts INTEGER NOT NULL"
       ");",
+      "CREATE TABLE IF NOT EXISTS read_state(uid INTEGER, kind TEXT, target INTEGER,"
+      "last_mid INTEGER NOT NULL, PRIMARY KEY(uid,kind,target));",
+      // A single migration watermark keeps pre-upgrade history read.
+      "INSERT OR IGNORE INTO read_state SELECT 0,'migration',0,COALESCE(MAX(mid),0) FROM messages;",
       "CREATE INDEX IF NOT EXISTS idx_msg_target ON messages(kind, target, mid);",
       "CREATE INDEX IF NOT EXISTS idx_msg_sender ON messages(kind, sender, target, mid);",
       "CREATE INDEX IF NOT EXISTS idx_msg_target_sender "
@@ -574,6 +625,7 @@ Json::Value chat(sqlite3* db, const std::string& uid,
     return result;
   }
   if (op == "group") return opGroup(db, uid, req);
+  if (op == "markRead") return opMarkRead(db, uid, req);
   if (op == "list") return opList(db, uid);
   if (op == "send") return opSend(db, uid, req, recipients);
   if (op == "history") return opHistory(db, uid, req);

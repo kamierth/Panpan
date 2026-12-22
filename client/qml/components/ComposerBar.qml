@@ -11,6 +11,7 @@ Rectangle {
     color: Theme.contentSurface
 
     property var roles: []
+    property bool allowAttachments: true
     property bool connected: true
     property bool aiReady: true
 
@@ -163,9 +164,10 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
+                visible: root.allowAttachments || messageInput.length>1800
 
                 Repeater {
-                    model: ["image","file"]
+                    model: root.allowAttachments ? ["image","file"] : []
                     ToolButton {
                         implicitWidth:32;implicitHeight:28
                         enabled:root.connected && !demoMode

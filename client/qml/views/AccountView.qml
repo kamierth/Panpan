@@ -20,7 +20,7 @@ Rectangle {
     ColumnLayout {
         anchors.centerIn:parent;width:308;spacing:16
         AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitHeight:72;implicitWidth:72;source:Theme.defaultPhoto;circle:true;maskColor:page.color}
-        Label {Layout.alignment:Qt.AlignHCenter;text:signup?"注册轻聊":"轻聊";font.pixelSize:23;font.bold:true;color:Theme.textPrimary}
+        Label {Layout.alignment:Qt.AlignHCenter;text:signup?"注册 Panpan":"Panpan";font.pixelSize:23;font.bold:true;color:Theme.textPrimary}
         TextField {
             id:identity;Layout.fillWidth:true;implicitHeight:44;leftPadding:14;maximumLength:24
             placeholderText:signup?"昵称":"个人号码";color:Theme.textPrimary;placeholderTextColor:Theme.textMuted

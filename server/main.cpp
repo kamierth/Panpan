@@ -487,7 +487,7 @@ int main(int argc, char** argv) {
     const bool testing = argc == 2 && std::string(argv[1]) == "--test-server";
     if (testing && (!std::getenv("RELAY_DB") || !std::getenv("RELAY_KEYS"))) return 2;
     const int port = testing ? 8091 : 8090;
-    std::cout << "RelayChat server listening on 127.0.0.1:" << port <<
+    std::cout << "Panpan server listening on 127.0.0.1:" << port <<
                  " "
                  "(static ./web, websocket /ws)"
               << std::endl;

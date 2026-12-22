@@ -535,7 +535,7 @@ Item {
             name: n,
             avatarUrl: chosenAvatar,
             color: col,
-            bio: String(bioStr || "").trim().length > 0 ? String(bioStr).trim() : "RelayChat 桌面端用户",
+            bio: String(bioStr || "").trim().length > 0 ? String(bioStr).trim() : "Panpan 桌面端用户",
             password: pwd,
             online: true
         };

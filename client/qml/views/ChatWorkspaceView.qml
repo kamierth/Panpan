@@ -223,7 +223,7 @@ Rectangle {
                     anchors.fill:parent;anchors.leftMargin:22;anchors.rightMargin:16;spacing:10
                     ColumnLayout {
                         Layout.fillWidth:true;spacing:3
-                        LabelText {text:current?current.title:"轻聊";font.pixelSize:16;font.weight:Font.DemiBold;Layout.fillWidth:true}
+                        LabelText {text:current?current.title:"Panpan";font.pixelSize:16;font.weight:Font.DemiBold;Layout.fillWidth:true}
                         LabelText {text:root.privateAI?"AI 私聊":current?(root.group?(store.activeGroupMembers.length+" 位成员"+(root.botList.length?" · "+root.botList.length+" 个 AI":"")):"私聊"):"选择或创建会话";font.pixelSize:12;color:Theme.textSecondary;Layout.fillWidth:true}
                         TapHandler {onTapped:root.details()}
                     }
@@ -263,7 +263,7 @@ Rectangle {
             }
             LabelText {visible:store.aiThinking;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
-                id:composer;visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || wire.connected)
+                id:composer;allowAttachments:!root.privateAI;visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || wire.connected)
                 onAttach:picture=>root.pick(picture?"picture":"file")
                 sessionKey:store.currentUserId+"/"+store.activeSessionId
                 onManageRolesRequested:root.details()
@@ -318,6 +318,7 @@ Rectangle {
         else store.req("join",{gid:id},d=>store.add(d.group,true))
     }
     function pick(kind){
+        if(privateAI && (kind==="picture" || kind==="file"))return
         if(demoMode && (kind==="picture"||kind==="file")){warning="登录后即可发送附件";return}
         pickerType=kind
         picker.nameFilters=kind==="file"?["全部文件 (*)"]:["图片 (*.png *.jpg *.jpeg *.webp)"]
@@ -350,7 +351,7 @@ Rectangle {
                 let src=wire.avatar(selectedFile)
                 if(src){if(pickerType==="me")draftAvatar=src;else botAvatar=src}
                 else warning="请重新选择有效图片"
-            }else if(current)wire.upload(selectedFile,root.group?"group":"dm",current.targetId,pickerType==="picture")
+            }else if(current && !privateAI)wire.upload(selectedFile,root.group?"group":"dm",current.targetId,pickerType==="picture")
         }
     }
     Files.FileDialog {
