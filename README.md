@@ -51,7 +51,7 @@ wsl.exe -e bash run.sh
 
 本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。网页访客协议见 [PROTOCOL.md](PROTOCOL.md)，桌面协议见 [V2.md](V2.md) 和 [V3.md](V3.md)。
 
-默认头像取自 [GitHub identicon](https://github.com/identicons/relaychat.png)。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。
+应用图标和坐姿熊猫吉祥物原图位于 client/qml/assets/brand，真人默认头像使用吉祥物。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。
 
 ### 连接测试与头像
 

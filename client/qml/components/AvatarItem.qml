@@ -23,6 +23,7 @@ Item {
         return circle ? half : Math.min(half, Math.max(4, radius));
     }
 
+    readonly property bool isMascot: source === Theme.mascot
     readonly property bool hasImage: root.source.length > 0 && avatarImg.status === Image.Ready
 
     function cornerMaskPath(w, h, r) {
@@ -45,6 +46,7 @@ Item {
             anchors.margins:parent.logo?Math.round(parent.width*0.13):0
             anchors.fill: parent
             visible: root.source.length > 0
+            sourceSize: root.isMascot ? Qt.size(192,192) : Qt.size(-1,-1)
             source: root.source
             fillMode: Image.PreserveAspectCrop
             smooth: true
@@ -74,7 +76,7 @@ Item {
     // 四角矢量反向遮罩，使方形头像 PNG 在纯 QtQuick 下拥有平滑圆角
     Shape {
         anchors.fill: parent
-        visible: root.hasImage && root.effectiveRadius > 0
+        visible: !root.isMascot && root.hasImage && root.effectiveRadius > 0
         preferredRendererType: Shape.CurveRenderer
 
         ShapePath {
@@ -92,7 +94,7 @@ Item {
         anchors.fill: parent
         radius: root.effectiveRadius
         color: "transparent"
-        border.width: root.borderWidth
+        border.width: root.isMascot ? 0 : root.borderWidth
         border.color: root.borderColor
     }
 }

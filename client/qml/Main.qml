@@ -17,6 +17,7 @@ ApplicationWindow {
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
 
+    property bool reviewAccount: false
     property bool showPreviewTools: false
     LocalMockStore { id: previewData; backend: mockBackend }
     LiveStore { id: realData }
@@ -26,7 +27,8 @@ ApplicationWindow {
     function setReviewState(stateKey) {
         roleDialog.close(); workspaceView.panel = ""; workspaceView.resetPreview()
         settingsDialog.close();
-        Theme.darkMode = false; localData.authenticated = stateKey !== "join_view";
+        reviewAccount = stateKey === "account"
+        Theme.darkMode = false; localData.authenticated = !reviewAccount && stateKey !== "join_view";
 
         if (stateKey === "config") workspaceView.openConfigs()
         else if (stateKey === "bot") workspaceView.newBot(true)
@@ -111,13 +113,13 @@ ApplicationWindow {
 
             AccountView {
                 anchors.fill:parent
-                visible: !demoMode && !realData.authenticated
+                visible: reviewAccount || (!demoMode && !realData.authenticated)
                 store:realData
             }
             JoinView {
                 id: joinView
                 anchors.fill: parent
-                store: previewData; visible: demoMode && !previewData.authenticated
+                store: previewData; visible: !reviewAccount && demoMode && !previewData.authenticated
                 backend: mockBackend
                 onOpenRolesRequested: roleDialog.openForRole("")
                 onOpenSettingsRequested: settingsDialog.open()

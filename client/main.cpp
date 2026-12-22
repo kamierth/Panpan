@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QDir>
 #include <QImage>
+#include <QIcon>
 #include <QUrl>
 
 #include "chatclient.h"
@@ -23,6 +24,9 @@ int main(int argc, char *argv[])
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 
     QGuiApplication app(argc, argv);
+    QIcon appIcon(QStringLiteral(":/ui/assets/brand/RelayChat.ico"));
+    if (appIcon.isNull()) appIcon = QIcon(QStringLiteral(":/ui/assets/brand/icon.png"));
+    app.setWindowIcon(appIcon);
     if (app.platformName() == "offscreen")
         QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
 
@@ -83,6 +87,7 @@ int main(int argc, char *argv[])
             {QStringLiteral("config"),QStringLiteral("14_model.png")},
             {QStringLiteral("bot"),QStringLiteral("15_bot.png")},
             {QStringLiteral("menu"),QStringLiteral("16_menu.png")},
+            {QStringLiteral("account"),QStringLiteral("17_account.png")},
             {QStringLiteral("chat_main"),             QStringLiteral("01_chat_main.png")},
             {QStringLiteral("join_view"),             QStringLiteral("02_join_view.png")},
             {QStringLiteral("sidebar_roles"),         QStringLiteral("03_sidebar_ai_roles.png")},

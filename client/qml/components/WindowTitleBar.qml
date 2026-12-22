@@ -40,20 +40,13 @@ Rectangle {
         anchors.leftMargin: 12
         spacing: 8
 
-        // 圆润天蓝应用徽标
-        Rectangle {
-            width: 18
-            height: 18
-            radius: 6
-            color: Theme.accent
-            Text {
-                anchors.centerIn: parent
-                text: "R"
-                color: "#FFFFFF"
-                font.family: Theme.fontUI
-                font.pixelSize: 11
-                font.weight: Font.Bold
-            }
+        Image {
+            Layout.preferredWidth: 21
+            Layout.preferredHeight: 21
+            source: Theme.appIcon
+            sourceSize: Qt.size(64,64)
+            fillMode: Image.PreserveAspectFit
+            mipmap: true
         }
 
         Text {

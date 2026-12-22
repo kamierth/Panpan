@@ -40,6 +40,9 @@ qt_add_resources(RelayChat "fluent_ui"
     BASE "qml"
     FILES
         ${avatars}
+        qml/assets/brand/icon.png
+        qml/assets/brand/mascot.png
+        qml/assets/brand/RelayChat.ico
         qml/components/AvatarItem.qml
         qml/components/LocalMockStore.qml
         qml/Main.qml
@@ -71,6 +74,8 @@ target_link_libraries(RelayChat PRIVATE
 )
 
 if(WIN32)
+    target_sources(RelayChat PRIVATE appicon.rc)
+    set_source_files_properties(appicon.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/qml/assets/brand/RelayChat.ico")
     target_link_libraries(RelayChat PRIVATE dwmapi)
 endif()
 

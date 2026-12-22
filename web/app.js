@@ -13,11 +13,6 @@
   const DEFAULT_ROOM = '大厅';
   const JOIN_TIMEOUT_MS = 8000;
 
-  const AVATAR_COLORS = [
-    '#0d9488', '#0284c7', '#7c3aed', '#059669',
-    '#2563eb', '#c026d3', '#0f766e', '#4f46e5'
-  ];
-
   const DEFAULT_ROLES = [
     {
       id: 'preset-tutor',
@@ -155,22 +150,14 @@
     return 'role-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
   }
 
-  function avatarColor(name) {
-    let hash = 0;
-    for (const ch of String(name)) {
-      hash = (hash * 31 + ch.codePointAt(0)) | 0;
-    }
-    return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
-  }
-
   function firstChar(name) {
     const chars = Array.from(trim(name));
     return chars.length ? chars[0].toUpperCase() : '?';
   }
 
-  function setAvatar(node, name) {
-    node.textContent = firstChar(name);
-    node.style.setProperty('--av', avatarColor(name));
+  function setAvatar(node) {
+    node.textContent = '';
+    node.classList.add('avatar-default');
   }
 
   function el(tag, className, text) {
@@ -524,7 +511,7 @@
     els.headerRoom.textContent = state.room;
     els.headerRoom.title = '当前房间：' + state.room;
     els.meName.textContent = state.name;
-    setAvatar(els.meAvatar, state.name);
+    setAvatar(els.meAvatar);
 
     renderAiStatus();
     renderUsers();
@@ -627,7 +614,7 @@
 
       const avatar = el('span', 'avatar avatar-sm');
       avatar.setAttribute('aria-hidden', 'true');
-      setAvatar(avatar, name);
+      setAvatar(avatar);
 
       li.appendChild(avatar);
       li.appendChild(el('span', 'user-name', name));
@@ -668,7 +655,7 @@
       avatar.classList.add('avatar-ai');
       avatar.textContent = firstChar(role || name);
     } else {
-      setAvatar(avatar, name);
+      setAvatar(avatar);
     }
 
     const body = el('div', 'msg-body');

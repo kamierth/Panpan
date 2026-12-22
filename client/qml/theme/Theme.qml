@@ -99,7 +99,9 @@ QtObject {
     ]
 
     // 优先使用已有内置头像资源（兼容 qrc:/ui 与本地文件直接加载）
-    readonly property string defaultPhoto: Qt.resolvedUrl("../assets/people/relaychat.png")
+    readonly property string appIcon: Qt.resolvedUrl("../assets/brand/icon.png")
+    readonly property string mascot: Qt.resolvedUrl("../assets/brand/mascot.png")
+    readonly property string defaultPhoto: mascot
     readonly property var defaultUserAvatars: [
         Qt.resolvedUrl("../assets/people/yyx990803.jpg"),
         Qt.resolvedUrl("../assets/people/antfu.jpg"),
