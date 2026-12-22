@@ -107,6 +107,18 @@ Rectangle {
         background: Rectangle { radius: 9; color: t.hovered ? Theme.hoverSurface : "transparent" }
         contentItem: Item { LucideIcon { anchors.centerIn:parent; width:20;height:20; name:t.glyph; iconColor: t.hovered?Theme.accent:Theme.textSecondary } }
     }
+    component CreateOption: ItemDelegate {
+        id:option
+        required property string glyph
+        width:parent.width;height:40;hoverEnabled:true
+        leftPadding:12;rightPadding:12
+        background:Rectangle {radius:7;color:option.hovered||option.visualFocus?Theme.hoverSurface:"transparent"}
+        contentItem:RowLayout {
+            spacing:11
+            LucideIcon {name:option.glyph;Layout.preferredWidth:18;Layout.preferredHeight:18;iconColor:Theme.textPrimary}
+            LabelText {text:option.text;Layout.fillWidth:true}
+        }
+    }
     component Field: TextField {
         Layout.fillWidth:true; implicitHeight:38; leftPadding:12; rightPadding:10
         color:Theme.textPrimary; placeholderTextColor:Theme.textSecondary; font.family:Theme.fontUI
@@ -153,7 +165,28 @@ Rectangle {
                     Layout.fillWidth:true; Layout.margins:12;spacing:7
                     Tool {glyph:"menu";hint:"我的";onClicked:root.editProfile()}
                     Field {id:search;placeholderText:"搜索会话、个人号或群号";implicitHeight:34;onAccepted:if(root.numberQuery) root.lookupNumber(false)}
-                    Tool {glyph:"plus";hint:"创建群聊或 AI 私聊";onClicked:{groupName.clear();root.panel="create"}}
+                    Tool {
+                        id:newChat;glyph:"plus";hint:"创建群聊或 AI 私聊"
+                        onClicked:creationMenu.visible?creationMenu.close():creationMenu.open()
+                        Popup {
+                            id:creationMenu
+                            x:newChat.width-width;y:newChat.height+5
+                            width:178;padding:5;margins:6;focus:true
+                            closePolicy:Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+                            background:Rectangle {radius:11;color:Theme.cardSurface;border.color:Theme.borderHairline}
+                            contentItem:Column {
+                                spacing:2
+                                CreateOption {
+                                    text:"创建 AI 私聊";glyph:"message"
+                                    onClicked:{creationMenu.close();root.newBot(true)}
+                                }
+                                CreateOption {
+                                    text:"创建群聊";glyph:"users"
+                                    onClicked:{creationMenu.close();groupName.clear();root.panel="newGroup";groupName.forceActiveFocus()}
+                                }
+                            }
+                        }
+                    }
                 }
                 ColumnLayout {
                     visible:root.numberQuery
@@ -399,7 +432,7 @@ Rectangle {
             }
             if(composer.activeRole)composer.activeRole=store.bots.find(b=>b.id===composer.activeRole.id)||null
         }
-        function onAuthenticatedChanged(){sessionMenu.close();removal.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null}
+        function onAuthenticatedChanged(){creationMenu.close();sessionMenu.close();removal.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null}
     }
     Files.FileDialog {
         id:picker
@@ -439,12 +472,12 @@ Rectangle {
         anchors.fill:parent;visible:panel!=="";color:"#330D233A"
         MouseArea {anchors.fill:parent;onClicked:root.panel=""}
         Rectangle {
-            width:332;height:parent.height;x:panel==="info"||panel==="person"||panel==="bot"?parent.width-width:0;color:Theme.sidebarSurface
+            width:332;height:parent.height;x:panel==="info"||panel==="person"||(panel==="bot"&&!creatingPrivate)?parent.width-width:0;color:Theme.sidebarSurface
             MouseArea {anchors.fill:parent}
             ColumnLayout {
                 anchors.fill:parent;anchors.margins:20;spacing:14
                 RowLayout {
-                    LabelText {text:panel==="me"?"我的":(panel==="info"||panel==="found")?"群聊资料":panel==="person"?(person?.isBot?"AI 资料":"个人资料"):panel==="configs"?"AI 调用接口设置":panel==="bot"?(creatingPrivate?"创建 AI 私聊":"添加群 AI"):"新建会话";font.pixelSize:18;font.bold:true;Layout.fillWidth:true}
+                    LabelText {text:panel==="me"?"我的":(panel==="info"||panel==="found")?"群聊资料":panel==="person"?(person?.isBot?"AI 资料":"个人资料"):panel==="configs"?"AI 调用接口设置":panel==="bot"?(creatingPrivate?"创建 AI 私聊":"添加群 AI"):panel==="newGroup"?"创建群聊":"新建会话";font.pixelSize:18;font.bold:true;Layout.fillWidth:true}
                     Tool {glyph:"close";hint:"关闭";onClicked:root.panel=""}
                 }
                 ColumnLayout {
@@ -533,11 +566,9 @@ Rectangle {
                     Action {text:"加入群聊";onClicked:root.joinFound()}
                 }
                 ColumnLayout {
-                    visible:panel==="create"
-                    Action {visible:!demoMode;text:"创建 AI 私聊";secondary:true;onClicked:root.newBot(true)}
-                    Rectangle {Layout.fillWidth:true;height:1;color:Theme.borderHairline}
-                    Field {id:groupName;placeholderText:"输入群名称";maximumLength:24;onAccepted:createButton.clicked()}
-                    Action {id:createButton;text:"创建群聊";onClicked:{
+                    visible:panel==="newGroup";spacing:12
+                    Field {id:groupName;placeholderText:"输入群名称";maximumLength:24;onAccepted:if(createButton.enabled)createButton.clicked()}
+                    Action {id:createButton;text:"创建群聊";enabled:groupName.text.trim().length>0;opacity:enabled?1:0.5;onClicked:{
                         if(demoMode){let r=store.createGroup(groupName.text,"",[]);if(r.ok)root.panel="";else warning=r.error}
                         else store.req("create",{name:groupName.text.trim()},d=>{store.add(d.group,true);store.notice="群聊已创建"})
                     }}
