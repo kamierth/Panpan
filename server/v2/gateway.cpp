@@ -435,13 +435,17 @@ private:
                 auto cid = t.req.get("cid","").asString();
                 auto provider = t.req.get("provider","").asString();
                 auto key = t.req.get("key","").asString();
+                auto base=t.req.get("baseUrl","").asString();
+                ai::validateBase(provider,base);
                 if (!cid.empty()) {
                     cfg = relay::getConfig(db,uid,cid);
-                    if (cfg.provider != provider && key.empty())
+                    if ((cfg.provider != provider || cfg.baseUrl != base) && key.empty())
                         throw std::invalid_argument("切换服务商需要新密钥");
                 }
                 if (!key.empty()) cfg.key = key;
                 cfg.provider = provider;
+                cfg.baseUrl = base;
+                cfg.probe = true;
                 cfg.model = t.req.get("model","").asString();
                 cfg.effort = t.req.get("effort","default").asString();
                 if (cfg.model.empty() || cfg.model.size()>128 || cfg.effort.size()>16 ||

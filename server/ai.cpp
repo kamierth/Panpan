@@ -8,8 +8,7 @@
 //   * 密钥与请求正文经匿名管道传入 curl（/proc/self/fd/<n>），不落盘、
 //     不出现在命令行；子进程环境中剔除各 AI 服务商的密钥变量。
 //   * 密钥经严格校验，杜绝请求头注入（CR/LF 等控制字符被拒绝）。
-//   * provider 仅允许 deepseek / openai / gemini 三个固定值，端点均为固定
-//     https 域名，杜绝任意 URL 注入。
+//   * 内置端点固定，自定义端点限制为公网 HTTPS。
 //   * 超时与输出上限、忽略 SIGPIPE、错误仅返回中文安全提示。
 
 #include "ai.hpp"
@@ -27,6 +26,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <regex>
+#include <netdb.h>
+#include <arpa/inet.h>
 #include <utility>
 #include <vector>
 
@@ -39,7 +41,34 @@
 extern char** environ;
 
 namespace ai {
+void validateBase(const std::string& provider, const std::string& base) {
+  if (provider != "custom" && base.empty()) return;
+  static const std::regex pattern(R"(^https://([a-zA-Z0-9-]+\.)+[a-zA-Z]{2,63}(/[a-zA-Z0-9_-][a-zA-Z0-9_.~-]*)*$)");
+  if (provider!="custom" || base.size()>400 || !std::regex_match(base,pattern))
+    throw std::invalid_argument("请填写 HTTPS 公网域名和 API 基础路径，不含参数或末尾斜杠");
+}
 namespace {
+// Pin one public address for this request, without following redirects or proxies.
+std::string resolvePublic(const std::string& base) {
+  const auto host=base.substr(8,base.find('/',8)-8);
+  addrinfo hint{}, *addresses=nullptr;
+  hint.ai_family=AF_INET;
+  hint.ai_socktype=SOCK_STREAM;
+  if (getaddrinfo(host.c_str(),nullptr,&hint,&addresses)) return {};
+  std::string result;
+  for(auto* it=addresses;it;it=it->ai_next) {
+    auto ip=reinterpret_cast<sockaddr_in*>(it->ai_addr)->sin_addr;
+    const auto n=ntohl(ip.s_addr), a=n>>24, b=(n>>16)&255;
+    if (!a || a==10 || a==127 || a>=224 || (a==100 && b>=64 && b<=127)
+        || (a==169 && b==254) || (a==172 && b>=16 && b<=31)
+        || (a==192 && (b==0 || b==168 || b==88)) || (a==198 && (b==18 || b==19))
+        || (n>>8)==0xc63364 || (n>>8)==0xcb0071) continue;
+    char buf[INET_ADDRSTRLEN];
+    if (inet_ntop(AF_INET,&ip,buf,sizeof(buf))) {result=host+":443:"+buf;break;}
+  }
+  freeaddrinfo(addresses);
+  return result;
+}
 
 constexpr int kWorkers = 2;                     // 最多并发
 constexpr std::size_t kMaxQueue = 16;           // 有限队列
@@ -121,7 +150,7 @@ bool safeHeaderValue(const std::string& s) {
 // 传给 curl 子进程的环境：剔除各 AI 服务商的密钥变量（密钥仅经管道进入请求头）。
 bool isKeyEnvVar(const char* var) {
   static const char* kKeys[] = {
-      "DEEPSEEK_API_KEY=", "OPENAI_API_KEY=", "GEMINI_API_KEY=", "GOOGLE_API_KEY="};
+      "DEEPSEEK_API_KEY=", "OPENAI_API_KEY=", "GEMINI_API_KEY=", "GOOGLE_API_KEY=", "HUOSHAN_API_KEY=", "ARK_API_KEY="};
   for (const char* p : kKeys) {
     if (std::strncmp(var, p, std::strlen(p)) == 0) return true;
   }
@@ -189,6 +218,10 @@ std::string buildBody(const Config& cfg, const std::string& prompt,
   root["messages"] = std::move(messages);
 
   applyEffort(root, cfg);
+  if (cfg.probe && (cfg.provider=="doubao" || cfg.provider=="custom")) {
+    root["max_tokens"]=64;
+    if (cfg.provider=="doubao" || cfg.baseUrl=="https://ark.cn-beijing.volces.com/api/v3") root["thinking"]["type"]="disabled";
+  }
 
   Json::StreamWriterBuilder builder;
   builder["emitUTF8"] = true;
@@ -223,7 +256,16 @@ std::pair<bool, std::string> parseResponse(const std::string& body) {
 // 执行一次真实请求。返回 (是否成功, 回答或中文安全提示)。
 std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& prompt,
                                           const std::string& text) {
+  std::string customUrl, pinned;
   const char* endpoint = endpointFor(cfg.provider);
+  if (cfg.provider=="custom") {
+    customUrl=cfg.baseUrl+"/chat/completions";
+    if (customUrl!=endpointFor("doubao")) {
+      pinned=resolvePublic(cfg.baseUrl);
+      if (pinned.empty()) return {false,"无法解析自定义服务商的公网地址"};
+    }
+    endpoint=customUrl.c_str();
+  }
   if (!endpoint) return {false, "未识别的 AI 服务商，暂时无法回答。"};
   if (cfg.key.empty()) return {false, "未配置 AI 密钥，暂时无法回答。"};
   if (!safeHeaderValue(cfg.key)) return {false, "AI 密钥格式无效，暂时无法回答。"};
@@ -293,6 +335,8 @@ std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& 
       "-H", hdrArg,
       "--data-binary", bodArg,
       endpoint};
+  if (!pinned.empty())
+    argStore.insert(argStore.begin()+2,{"--globoff","--noproxy","*","--resolve",pinned,"--proto","=https"});
   std::vector<char*> argv;
   argv.reserve(argStore.size() + 1);
   for (std::string& s : argStore) argv.push_back(s.data());
@@ -454,7 +498,8 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
   if (!done) return false;
   if (config.key.empty()) return false;
   if (!safeHeaderValue(config.key)) return false;
-  if (!endpointFor(config.provider)) return false;
+  if (config.provider=="custom") validateBase(config.provider,config.baseUrl);
+  else if (!endpointFor(config.provider)) return false;
   if (!curlAvailable()) return false;
 
   Job job{std::move(config), std::move(prompt), std::move(text), std::move(done)};

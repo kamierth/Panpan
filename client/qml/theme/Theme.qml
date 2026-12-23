@@ -112,6 +112,7 @@ QtObject {
     ]
 
     function providerPhoto(provider) {
+        if(provider==="custom"||provider==="ark")return defaultPhoto
         let name=["deepseek","openai","gemini","doubao"].includes(provider)?provider:"deepseek"
         return Qt.resolvedUrl("../assets/people/"+name+".png").toString()
     }

@@ -15,12 +15,24 @@ Rectangle {
     property bool resumeCreation:false
     property var savedConfigs:demoMode?[]:store.configs
     readonly property var sites:["https://platform.deepseek.com/api_keys","https://platform.openai.com/api-keys","https://aistudio.google.com/apikey","https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"]
-    readonly property var providers:["deepseek","openai","gemini","doubao"]
+    readonly property var providers:["deepseek","openai","gemini","doubao","custom"]
+    readonly property var arkIds:["doubao-seed-2-1-lite-260915","kimi-k3-1-pro-261024","glm-5-3-flash-260828"]
+    readonly property var arkNames:["豆包 Seed 2.1 Lite","Kimi K3.1 Pro","GLM 5.3 Flash"]
+    readonly property bool customProvider:provider.currentIndex===4
+    function previewProvider(c){
+        return c?.provider==="doubao"&&!c.model.startsWith("doubao-")?"ark":c?.provider
+    }
+    function selectArk(index){
+        if(index<0||index>=arkIds.length){modelId.clear();modelId.forceActiveFocus();return}
+        if(!cfgName.text.trim() || arkNames.includes(cfgName.text))cfgName.text=arkNames[index]
+        modelId.text=arkIds[index]
+    }
     readonly property var efforts:provider.currentIndex===0?["default","none","low","high","max"]:["default","low","medium","high"]
     function fillPreset(){
         let i=provider.currentIndex
-        cfgName.text=provider.currentText
-        modelId.text=["deepseek-flash","gpt-5.4-mini","gemini-helium","doubao-seed-2-0-lite-260215"][i]
+        baseField.clear()
+        cfgName.text=i===3?arkNames[0]:i===4?"":provider.currentText
+        modelId.text=["deepseek-flash","gpt-5.4-mini","gemini-helium",arkIds[0],""][i]
         effort.currentIndex=0;secret.clear()
     }
     function fillConfig(i){
@@ -28,7 +40,7 @@ Rectangle {
         let c=savedConfigs[i-1]
         provider.currentIndex=c?providers.indexOf(c.provider):0
         fillPreset()
-        if(c){cfgName.text=c.name;modelId.text=c.model;effort.currentIndex=Math.max(0,efforts.indexOf(c.effort))}
+        if(c){baseField.text=c.baseUrl||"";cfgName.text=c.name;modelId.text=c.model;effort.currentIndex=Math.max(0,efforts.indexOf(c.effort))}
     }
     function openConfigs(resume=false){
         resumeCreation=resume;panel="configs";fillConfig(0)
@@ -37,13 +49,15 @@ Rectangle {
     property string testResult:""
     property bool testPassed:false
     property int testSerial:0
-    readonly property string testFields:[provider.currentIndex,modelId.text,effort.currentIndex,saved.currentIndex].join("|")
+    readonly property string testFields:[baseField.text,provider.currentIndex,modelId.text,effort.currentIndex,saved.currentIndex].join("|")
     onTestFieldsChanged:testResult=""
     function saveConfig(testOnly=false){
         let c=savedConfigs[saved.currentIndex-1]
         if(!cfgName.text.trim()||!modelId.text.trim()||(!c&&!secret.text.trim())){warning="请填写配置名称、模型与 API Key";return}
-        if(c&&c.provider!==providers[provider.currentIndex]&&!secret.text.trim()){warning="切换服务商需要填写新的密钥";return}
-        let args={name:cfgName.text.trim(),model:modelId.text.trim(),provider:providers[provider.currentIndex],key:secret.text.trim(),effort:efforts[effort.currentIndex]}
+        let base=customProvider?baseField.text.trim().replace(/\/+$/,"").replace(/\/chat\/completions$/,""):""
+        if(customProvider&&!base.startsWith("https://")){warning="请输入 HTTPS 接口地址";return}
+        if(c&&(c.provider!==providers[provider.currentIndex]||(c.baseUrl||"")!==base)&&!secret.text.trim()){warning="更换服务商或地址需要重新填写密钥";return}
+        let args={baseUrl:base,name:cfgName.text.trim(),model:modelId.text.trim(),provider:providers[provider.currentIndex],key:secret.text.trim(),effort:provider.currentIndex>=3?"default":efforts[effort.currentIndex]}
         if(c)args.cid=c.cid
         if(testOnly){
             if(!wire.connected){warning="服务未连接";return}
@@ -511,13 +525,24 @@ Rectangle {
                         }
                         LabelText {text:"服务商"}
                         Choice {
-                            id:provider;Layout.fillWidth:true;model:["DeepSeek","OpenAI","Google Gemini","豆包 · 火山方舟"]
+                            id:provider;Layout.fillWidth:true;model:["DeepSeek","OpenAI","Google Gemini","火山方舟","自定义 · OpenAI 兼容"]
                             onActivated:root.fillPreset()
                         }
-                        LabelText {Layout.fillWidth:true;text:"前往 "+provider.currentText+" 获取 API Key ↗";font.pixelSize:12;color:Theme.accent
+                        LabelText {visible:!root.customProvider;Layout.fillWidth:true;text:"前往 "+provider.currentText+" 获取 API Key ↗";font.pixelSize:12;color:Theme.accent
                             TapHandler {onTapped:Qt.openUrlExternally(root.sites[provider.currentIndex])}
                         }
-                        Field {id:cfgName;placeholderText:"配置名称";maximumLength:32}
+                        LabelText {visible:root.customProvider;text:"接口地址 · Base URL"}
+                        Field {id:baseField;visible:root.customProvider;placeholderText:"https://api.example.com/v1";maximumLength:420}
+                        LabelText {visible:root.customProvider;Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary;text:"仅填写可信的公网 HTTPS 地址。请求会将密钥和对话发送至该地址下的 /chat/completions。"}
+                        LabelText {visible:provider.currentIndex===3;text:"方舟模型"}
+                        Choice {
+                            visible:provider.currentIndex===3;Layout.fillWidth:true
+                            model:root.arkNames.concat(["手动填写模型或接入点 ID"])
+                            currentIndex:root.arkIds.includes(modelId.text)?root.arkIds.indexOf(modelId.text):root.arkIds.length
+                            onActivated:index=>root.selectArk(index)
+                        }
+                        LabelText {text:root.customProvider?"服务商 / 配置名称":"配置名称"}
+                        Field {id:cfgName;placeholderText:root.customProvider?"例如 我的服务商 · 模型名":"配置名称";maximumLength:32}
                         LabelText {text:"模型 ID"}
                         Field {id:modelId;placeholderText:"填写服务商支持的模型 ID"}
                         RowLayout {
@@ -544,8 +569,8 @@ Rectangle {
                                 }
                             }
                         }
-                        LabelText {text:"回答模式"}
-                        Choice {id:effort;Layout.fillWidth:true;model:provider.currentIndex===3?["模型默认"]:provider.currentIndex===0?["模型默认","直接回答","轻度思考","深度思考","最高强度思考"]:["模型默认","轻度思考","中等思考","深度思考"]}
+                        LabelText {visible:provider.currentIndex<3;text:"回答模式"}
+                        Choice {id:effort;visible:provider.currentIndex<3;Layout.fillWidth:true;model:provider.currentIndex===3?["模型默认"]:provider.currentIndex===0?["模型默认","直接回答","轻度思考","深度思考","最高强度思考"]:["模型默认","轻度思考","中等思考","深度思考"]}
                         Field {id:secret;onTextChanged:root.testResult="";echoMode:TextInput.Password;placeholderText:saved.currentIndex>0?"API Key（留空则保留）":"API Key";selectByMouse:true}
                         LabelText {text:"测试会调用一次模型，可能产生费用。群成员使用该 AI 时，调用费用由配置所有者承担。";Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary}
                         LabelText {visible:!!root.testResult;text:root.testResult;color:root.testPassed?Theme.accent:Theme.statusDanger;Layout.fillWidth:true;wrapMode:Text.Wrap}
@@ -618,7 +643,7 @@ Rectangle {
                 }
                 ColumnLayout {
                     visible:panel==="bot";spacing:7
-                    AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitWidth:64;implicitHeight:64;circle:true;source:botAvatar.startsWith("data:")?botAvatar:Theme.providerPhoto(savedConfigs[botConfig.currentIndex-1]?.provider);maskColor:Theme.sidebarSurface;TapHandler{onTapped:root.pick("bot")}}
+                    AvatarItem {Layout.alignment:Qt.AlignHCenter;implicitWidth:64;implicitHeight:64;circle:true;source:botAvatar.startsWith("data:")?botAvatar:Theme.providerPhoto(root.previewProvider(savedConfigs[botConfig.currentIndex-1]));maskColor:Theme.sidebarSurface;TapHandler{onTapped:root.pick("bot")}}
                     Action {text:"选择 AI 头像";secondary:true;onClicked:root.pick("bot")}
                     Field {id:botName;maximumLength:24;placeholderText:"名字，例如 小悠"}
                     RowLayout {

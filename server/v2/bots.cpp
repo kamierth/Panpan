@@ -252,7 +252,7 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
   if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员");
 
   Json::Value arr(Json::arrayValue);
-  Stmt st(db, "SELECT bid, name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek'), display_name FROM named_bots bots WHERE gid = ? ORDER BY bid");
+  Stmt st(db, "SELECT bid, name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND model NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek'), display_name FROM named_bots bots WHERE gid = ? ORDER BY bid");
   st.bindInt64(1, gid);
   while (st.step()) {
     Json::Value b;
@@ -580,7 +580,7 @@ Json::Value botReply(sqlite3* db, const std::string& uid, const Json::Value& req
 
   std::string name, avatar;
   {
-    Stmt st(db, "SELECT display_name, avatar, COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE gid = ? AND bid = ?");
+    Stmt st(db, "SELECT display_name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND model NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE gid = ? AND bid = ?");
     st.bindInt64(1, gid);
     st.bindInt64(2, bid);
     if (!st.step()) throw std::invalid_argument("机器人不存在");

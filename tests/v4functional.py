@@ -68,7 +68,15 @@ async def main():
         if "--live" in sys.argv:
             await a.call("testConfig", cid=cid, key="", timeout=90, **config)
             print("PASS saved API connection test")
-        print("PASS config isolation")
+        custom=dict(config,provider="custom",baseUrl="https://api.example.com/v1")
+        await a.expect_error("saveConfig",**dict(custom,baseUrl="http://localhost"),key="fake")
+        result=await a.call("saveConfig",**custom,key="fake")
+        saved=next(x for x in result["configs"] if x["provider"]=="custom")
+        assert saved["baseUrl"]==custom["baseUrl"] and "key" not in saved
+        for op in ("saveConfig","testConfig"):
+            await a.expect_error(op,**dict(saved,baseUrl="https://other.example.com/v1"),key="")
+        await a.call("deleteConfig",cid=saved["cid"])
+        print("PASS config isolation and custom endpoint binding")
         private = await a.call("createPrivateBot", **bot)
         assert private["group"]["privateAI"]
         assert private["bots"][0]["provider"]=="deepseek"

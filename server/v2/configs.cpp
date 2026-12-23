@@ -5,7 +5,7 @@
 //   * namespace relay；配置表 configs 存于聊天库（不含 key），key 存于独立密钥库。
 //   * 密钥库默认 ~/.relaychat-keys.sqlite3（0600），可用环境变量 RELAY_KEYS 覆盖，
 //     由 initConfigs attach 到同一连接，不影响聊天原库备份，绝不下发 key。
-//   * ops：configs / saveConfig / deleteConfig；provider 限 deepseek/openai/gemini/doubao，
+//   * ops：configs / saveConfig / deleteConfig；provider 限 deepseek/openai/gemini/doubao/custom，
 //     effort 限 default/none/low/medium/high/max；key 非空、无空白、无控制字符。
 //   * 仅限定当前 uid 名下配置；deleteConfig 若被 bots.cid 引用则拒绝。
 //   * 业务错误抛 std::invalid_argument(中文)，数据库等异常抛 std::runtime_error。
@@ -112,7 +112,7 @@ std::string trim(const std::string& s) {
 }
 
 bool validProvider(const std::string& p) {
-  return p == "deepseek" || p == "openai" || p == "gemini" || p == "doubao";
+  return p == "deepseek" || p == "openai" || p == "gemini" || p == "doubao" || p == "custom";
 }
 
 bool validEffort(const std::string& e) {
@@ -215,7 +215,7 @@ Json::Value listConfigs(sqlite3* db, const std::string& uid, const Json::Value& 
 
   Json::Value arr(Json::arrayValue);
   Stmt st(db,
-          "SELECT cid, name, provider, model, effort FROM configs "
+          "SELECT cid, name, provider, model, effort, base_url FROM configs "
           "WHERE uid = ? ORDER BY cid");
   st.bindInt64(1, me);
   while (st.step()) {
@@ -225,6 +225,7 @@ Json::Value listConfigs(sqlite3* db, const std::string& uid, const Json::Value& 
     c["provider"] = st.colText(2);
     c["model"] = st.colText(3);
     c["effort"] = st.colText(4);
+    c["baseUrl"] = st.colText(5);
     arr.append(std::move(c));
   }
 
@@ -248,7 +249,9 @@ Json::Value saveConfig(sqlite3* db, const std::string& uid, const Json::Value& r
 
   const std::string provider = trim(req.get("provider", "").asString());
   if (!validProvider(provider))
-    throw std::invalid_argument("provider 须为 deepseek/openai/gemini/doubao");
+    throw std::invalid_argument("未知服务商");
+  const auto base=trim(req.get("baseUrl","").asString());
+  ai::validateBase(provider,base);
 
   const std::string model = trim(req.get("model", "").asString());
   const int modelLen = utf8Len(model);
@@ -273,21 +276,22 @@ Json::Value saveConfig(sqlite3* db, const std::string& uid, const Json::Value& r
     Tx tx(db);
     if (isUpdate) {
       if (key.empty()) {
-        Stmt old(db,"SELECT provider FROM configs WHERE cid=? AND uid=?");
+        Stmt old(db,"SELECT provider,base_url FROM configs WHERE cid=? AND uid=?");
         old.bindInt64(1,cid);
         old.bindInt64(2,me);
-        if (!old.step() || old.colText(0) != provider)
+        if (!old.step() || old.colText(0) != provider || old.colText(1) != base)
           throw std::invalid_argument("切换服务商需要填写新密钥");
       }
       Stmt up(db,
-              "UPDATE configs SET name=?, provider=?, model=?, effort=? "
+              "UPDATE configs SET name=?, provider=?, model=?, effort=?, base_url=? "
               "WHERE cid=? AND uid=?");
       up.bindText(1, name);
       up.bindText(2, provider);
       up.bindText(3, model);
       up.bindText(4, effort);
-      up.bindInt64(5, cid);
-      up.bindInt64(6, me);
+      up.bindText(5, base);
+      up.bindInt64(6, cid);
+      up.bindInt64(7, me);
       up.exec();
       if (!key.empty()) {
         Stmt uk(db,
@@ -299,13 +303,14 @@ Json::Value saveConfig(sqlite3* db, const std::string& uid, const Json::Value& r
       }
     } else {
       Stmt ins(db,
-               "INSERT INTO configs(uid, name, provider, model, effort) "
-               "VALUES(?, ?, ?, ?, ?)");
+               "INSERT INTO configs(uid, name, provider, model, effort, base_url) "
+               "VALUES(?, ?, ?, ?, ?, ?)");
       ins.bindInt64(1, me);
       ins.bindText(2, name);
       ins.bindText(3, provider);
       ins.bindText(4, model);
       ins.bindText(5, effort);
+      ins.bindText(6, base);
       ins.exec();
       cid = sqlite3_last_insert_rowid(db);
 
@@ -370,6 +375,11 @@ void initConfigs(sqlite3* db) {
     }
   }
 
+  if (sqlite3_table_column_metadata(db,"main","configs","base_url",nullptr,nullptr,nullptr,nullptr,nullptr)!=SQLITE_OK) {
+    Stmt migrate(db,"ALTER TABLE configs ADD COLUMN base_url TEXT NOT NULL DEFAULT ''");
+    migrate.exec();
+  }
+
   // 密钥库路径：RELAY_KEYS 优先，其次 ~/.relaychat-keys.sqlite3，最后当前目录。
   std::string keyPath;
   const char* env = std::getenv("RELAY_KEYS");
@@ -430,13 +440,14 @@ ai::Config getConfig(sqlite3* db, const std::string& uid, const std::string& cid
 
   ai::Config cfg;
   {
-    Stmt st(db, "SELECT provider, model, effort FROM configs WHERE cid = ? AND uid = ?");
+    Stmt st(db, "SELECT provider, model, effort, base_url FROM configs WHERE cid = ? AND uid = ?");
     st.bindInt64(1, c);
     st.bindInt64(2, me);
     if (!st.step()) throw std::invalid_argument("配置不存在");
     cfg.provider = st.colText(0);
     cfg.model = st.colText(1);
     cfg.effort = st.colText(2);
+    cfg.baseUrl = st.colText(3);
   }
   {
     Stmt st(db, "SELECT key FROM keys.config_keys WHERE cid = ?");

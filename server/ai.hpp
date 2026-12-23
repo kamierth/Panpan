@@ -11,14 +11,17 @@ namespace ai {
 
 // 一次 AI 调用的配置，密钥直接随请求传入，不依赖环境变量。
 struct Config {
-  std::string provider;  // "deepseek" | "openai" | "gemini"（固定三个值之一）
+  std::string provider;
   std::string model;     // 模型名；为空时使用该 provider 的默认模型
   std::string effort;    // "default" | "none" | "low" | "medium" | "high" | "max"
+  std::string baseUrl;
+  bool probe = false;
   std::string key;       // API 密钥（仅经匿名管道进入请求头，不落盘、不进命令行）
 };
 
 // 服务是否具备回答能力：已配置非空 DEEPSEEK_API_KEY，且系统 PATH 中能找到 curl。
 // （仅用于旧版 submit 的就绪判断。）
+void validateBase(const std::string& provider, const std::string& base);
 bool ready();
 
 // 旧版接口：从环境变量 DEEPSEEK_API_KEY / DEEPSEEK_MODEL 读取配置，固定使用 deepseek。
