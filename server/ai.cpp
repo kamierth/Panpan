@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -200,21 +201,18 @@ void applyEffort(Json::Value& root, const Config& cfg) {
   }
 }
 
-std::string buildBody(const Config& cfg, const std::string& prompt,
-                      const std::string& text) {
+std::string buildBody(const Config& cfg, const std::vector<Message>& msgs) {
   Json::Value root(Json::objectValue);
   root["model"] = cfg.model;
   root["stream"] = false;
 
   Json::Value messages(Json::arrayValue);
-  Json::Value sys(Json::objectValue);
-  sys["role"] = "system";
-  sys["content"] = prompt;
-  messages.append(std::move(sys));
-  Json::Value usr(Json::objectValue);
-  usr["role"] = "user";
-  usr["content"] = text;
-  messages.append(std::move(usr));
+  for (const Message& m : msgs) {
+    Json::Value item(Json::objectValue);
+    item["role"] = m.role;
+    item["content"] = m.content;
+    messages.append(std::move(item));
+  }
   root["messages"] = std::move(messages);
 
   applyEffort(root, cfg);
@@ -254,8 +252,8 @@ std::pair<bool, std::string> parseResponse(const std::string& body) {
 }
 
 // 执行一次真实请求。返回 (是否成功, 回答或中文安全提示)。
-std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& prompt,
-                                          const std::string& text) {
+std::pair<bool, std::string> callProvider(const Config& cfg,
+                                          const std::vector<Message>& msgs) {
   std::string customUrl, pinned;
   const char* endpoint = endpointFor(cfg.provider);
   if (cfg.provider=="custom") {
@@ -273,25 +271,48 @@ std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& 
   Config resolved = cfg;
   if (resolved.model.empty()) resolved.model = defaultModel(resolved.provider);
 
-  std::string body = buildBody(resolved, prompt, text);
+  std::string body = buildBody(resolved, msgs);
   std::string header = "Authorization: Bearer ";
   header += resolved.key;
 
   int hdr[2] = {-1, -1};   // 请求头（含密钥）管道
-  int bod[2] = {-1, -1};   // 请求正文管道
   int out[2] = {-1, -1};   // 响应输出管道
+  int bodyFd = -1;         // 请求正文：memfd 或管道写端
+  int bodyReadFd = -1;     // 子进程经 /proc/self/fd/<bodyReadFd> 读取
+  bool bodyIsPipe = false;
   posix_spawn_file_actions_t fa;
   bool faInit = false;
   pid_t pid = -1;
 
   auto closeAll = [&]() {
-    for (int fd : {hdr[0], hdr[1], bod[0], bod[1], out[0], out[1]}) {
+    for (int fd : {hdr[0], hdr[1], out[0], out[1]}) {
       if (fd >= 0) ::close(fd);
     }
+    if (bodyFd >= 0) ::close(bodyFd);
+    if (bodyReadFd >= 0 && bodyReadFd != bodyFd) ::close(bodyReadFd);
     if (faInit) posix_spawn_file_actions_destroy(&fa);
   };
 
-  if (::pipe(hdr) != 0 || ::pipe(bod) != 0 || ::pipe(out) != 0) {
+  // 请求正文优先用匿名 memfd（无 64 KiB 管道缓冲上限，适合多轮大正文），
+  // 失败回退到管道；密钥与正文始终在内存中，绝不落盘。
+  bodyFd = ::memfd_create("relay_ai_body", MFD_CLOEXEC);
+  if (bodyFd >= 0) {
+    // 去掉 CLOEXEC，使 curl 子进程能经 /proc/self/fd/<bodyFd> 读取该 fd。
+    int fl = ::fcntl(bodyFd, F_GETFD);
+    if (fl >= 0) ::fcntl(bodyFd, F_SETFD, fl & ~FD_CLOEXEC);
+    bodyReadFd = bodyFd;
+  } else {
+    int p[2] = {-1, -1};
+    if (::pipe(p) != 0) {
+      closeAll();
+      return {false, "AI 服务启动失败，请稍后重试。"};
+    }
+    bodyFd = p[1];
+    bodyReadFd = p[0];
+    bodyIsPipe = true;
+  }
+
+  if (::pipe(hdr) != 0 || ::pipe(out) != 0) {
     closeAll();
     return {false, "AI 服务启动失败，请稍后重试。"};
   }
@@ -302,31 +323,43 @@ std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& 
   }
   faInit = true;
 
-  // 子进程：stdout -> 输出管道；stderr -> /dev/null；关闭两个输入管道的写端。
-  // 输入管道的读端保留在子进程中，curl 通过 /proc/self/fd/<n> 读取。
+  // 子进程：stdout -> 输出管道；stderr -> /dev/null；关闭输入写端。
+  // 读端（hdr[0]、bodyReadFd）保留在子进程中，curl 通过 /proc/self/fd/<n> 读取。
   posix_spawn_file_actions_adddup2(&fa, out[1], STDOUT_FILENO);
   posix_spawn_file_actions_addclose(&fa, out[1]);
   posix_spawn_file_actions_addclose(&fa, out[0]);
   posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
   posix_spawn_file_actions_addclose(&fa, hdr[1]);
-  posix_spawn_file_actions_addclose(&fa, bod[1]);
+  if (bodyIsPipe) posix_spawn_file_actions_addclose(&fa, bodyFd);
 
-  // 先写入请求头与正文再关闭写端；两者远小于管道缓冲，不会阻塞。
-  // Avoid blocking a worker before curl has started reading either pipe.
-  if (static_cast<int>(header.size()) > fcntl(hdr[1],F_GETPIPE_SZ) ||
-      static_cast<int>(body.size()) > fcntl(bod[1],F_GETPIPE_SZ) ||
-      !writeAll(hdr[1], header.data(), header.size()) ||
-      !writeAll(bod[1], body.data(), body.size())) {
+  // 先写入请求头再关闭写端；头很小（仅含密钥），远小于管道缓冲。
+  if (static_cast<int>(header.size()) > fcntl(hdr[1], F_GETPIPE_SZ) ||
+      !writeAll(hdr[1], header.data(), header.size())) {
     closeAll();
     return {false, "AI 请求发送失败，请稍后重试。"};
   }
   ::close(hdr[1]);
   hdr[1] = -1;
-  ::close(bod[1]);
-  bod[1] = -1;
+
+  // 写入正文：memfd 无大小上限；管道回退仍受缓冲上限约束。
+  if (bodyIsPipe) {
+    if (static_cast<int>(body.size()) > fcntl(bodyFd, F_GETPIPE_SZ) ||
+        !writeAll(bodyFd, body.data(), body.size())) {
+      closeAll();
+      return {false, "AI 请求发送失败，请稍后重试。"};
+    }
+    ::close(bodyFd);
+    bodyFd = -1;
+  } else {
+    if (!writeAll(bodyFd, body.data(), body.size())) {
+      closeAll();
+      return {false, "AI 请求发送失败，请稍后重试。"};
+    }
+    ::lseek(bodyFd, 0, SEEK_SET);
+  }
 
   std::string hdrArg = "@/proc/self/fd/" + std::to_string(hdr[0]);
-  std::string bodArg = "@/proc/self/fd/" + std::to_string(bod[0]);
+  std::string bodArg = "@/proc/self/fd/" + std::to_string(bodyReadFd);
 
   std::vector<std::string> argStore = {
       "curl", "-q", "-sSf", "-m", std::to_string(kTimeoutSec),
@@ -348,8 +381,9 @@ std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& 
 
   ::close(hdr[0]);
   hdr[0] = -1;
-  ::close(bod[0]);
-  bod[0] = -1;
+  ::close(bodyReadFd);
+  bodyReadFd = -1;
+  bodyFd = -1;
   ::close(out[1]);
   out[1] = -1;
 
@@ -399,8 +433,7 @@ std::pair<bool, std::string> callProvider(const Config& cfg, const std::string& 
 
 struct Job {
   Config config;
-  std::string prompt;
-  std::string text;
+  std::vector<Message> messages;
   std::function<void(bool, std::string)> done;
 };
 
@@ -448,7 +481,7 @@ class Engine {
 
       std::pair<bool, std::string> result;
       try {
-        result = callProvider(job.config, job.prompt, job.text);
+        result = callProvider(job.config, job.messages);
       } catch (...) {
         result = {false, "AI 服务异常，请稍后重试。"};
       }
@@ -489,7 +522,11 @@ bool submit(std::string prompt, std::string text,
   cfg.model = (model && *model) ? model : "deepseek-flash";
   cfg.effort = "default";
 
-  Job job{std::move(cfg), std::move(prompt), std::move(text), std::move(done)};
+  std::vector<Message> msgs;
+  msgs.push_back(Message{"system", std::move(prompt)});
+  msgs.push_back(Message{"user", std::move(text)});
+
+  Job job{std::move(cfg), std::move(msgs), std::move(done)};
   return engine().push(std::move(job));
 }
 
@@ -502,7 +539,41 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
   else if (!endpointFor(config.provider)) return false;
   if (!curlAvailable()) return false;
 
-  Job job{std::move(config), std::move(prompt), std::move(text), std::move(done)};
+  std::vector<Message> msgs;
+  msgs.push_back(Message{"system", std::move(prompt)});
+  msgs.push_back(Message{"user", std::move(text)});
+
+  Job job{std::move(config), std::move(msgs), std::move(done)};
+  return engine().push(std::move(job));
+}
+
+bool submitMessages(std::vector<Message> messages,
+                    std::function<void(bool, std::string)> done) {
+  if (!done) return false;
+  if (!ready()) return false;
+
+  Config cfg;
+  cfg.provider = "deepseek";
+  const char* key = std::getenv("DEEPSEEK_API_KEY");
+  cfg.key = (key && *key) ? key : "";
+  const char* model = std::getenv("DEEPSEEK_MODEL");
+  cfg.model = (model && *model) ? model : "deepseek-flash";
+  cfg.effort = "default";
+
+  Job job{std::move(cfg), std::move(messages), std::move(done)};
+  return engine().push(std::move(job));
+}
+
+bool submitConfiguredMessages(Config config, std::vector<Message> messages,
+                              std::function<void(bool, std::string)> done) {
+  if (!done) return false;
+  if (config.key.empty()) return false;
+  if (!safeHeaderValue(config.key)) return false;
+  if (config.provider=="custom") validateBase(config.provider,config.baseUrl);
+  else if (!endpointFor(config.provider)) return false;
+  if (!curlAvailable()) return false;
+
+  Job job{std::move(config), std::move(messages), std::move(done)};
   return engine().push(std::move(job));
 }
 

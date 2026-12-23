@@ -16,6 +16,8 @@ Item {
     property var activeGroupMembers: []
     property var bots: []
     property var configs: []
+    property var botMemory: null
+    property bool botMemoryLoading: false
     signal updatedProfile(var user)
     function updateFaces(uid,name,photo){
         for(let sid in inbox){
@@ -33,6 +35,16 @@ Item {
         updatedProfile(person(u))
     }
     function loadConfigs(){req("configs",{},r=>configs=r.configs)}
+    function loadBotMemory(gid,bid){
+        botMemoryLoading=true
+        req("botMemory",{gid:String(gid),bid:String(bid)},d=>{botMemory=d.memory;botMemoryLoading=false})
+    }
+    function compactBotMemory(gid,bid){
+        req("compactBot",{gid:String(gid),bid:String(bid)},d=>{if(d.memory)botMemory=d.memory;notice="已开始压缩 AI 记忆"})
+    }
+    function clearBotMemory(gid,bid){
+        req("clearBotMemory",{gid:String(gid),bid:String(bid)},d=>{if(d.memory)botMemory=d.memory;notice="已清空 AI 上下文记忆（聊天记录已保留）"})
+    }
     function applyBots(sid,list){
         let row=sessions.find(x=>x.sessionId===sid)
         if(!row)return
@@ -62,6 +74,23 @@ Item {
         if(id && done)pending[id]=done
     }
     function avatar(a,provider){if(a?.startsWith("provider:"))return Theme.providerPhoto(a.slice(9));if(provider&&!a?.startsWith("data:"))return Theme.providerPhoto(provider);return a && a.startsWith("data:image/jpeg;base64,")?a:Theme.defaultPhoto}
+    function groupAvatar(a) {
+        return a && a.startsWith("data:image/jpeg;base64,") ? a : ""
+    }
+    function applyGroupInfo(g) {
+        if (!g || !g.gid) return
+        let sid = "group_" + g.gid
+        sessions = sessions.map(x => {
+            if (x.sessionId !== sid) return x
+            let next = Object.assign({}, x, {
+                title: g.name,
+                avatarFallback: g.name.slice(0, 1)
+            })
+            if (!x.privateAI) next.avatarUrl = groupAvatar(g.avatar)
+            return next
+        })
+        activeSession = sessions.find(x => x.sessionId === activeSessionId) || null
+    }
     function person(u){return {name:u.name,userId:u.uid,avatarUrl:avatar(u.avatar),isSelf:u.uid===currentUserId}}
     function auth(op,args){
         notice=""
@@ -81,10 +110,11 @@ Item {
         let g=!!v.gid, id=g?v.gid:v.uid, sid=(g?"group_":"dm_")+id
         let x=sessions.find(row=>row.sessionId===sid)
         if(!x){
-            x={privateAI:!!v.privateAI,sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:Number(v.unread||0),lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
+            x={privateAI:!!v.privateAI,sessionId:sid,targetId:id,chatType:g?"group":"private",title:v.name,ownerId:v.owner||"",avatarUrl:g&&!v.privateAI?groupAvatar(v.avatar):avatar(v.avatar),avatarFallback:v.name.slice(0,1),unread:Number(v.unread||0),lastPreview:"",lastTime:"",subtitle:g?"群聊":"私聊"}
             sessions=sessions.concat([x])
             if(x.privateAI&&!focus)req("bots",{gid:id},d=>applyBots(sid,d.bots))
         }
+        if(g&&!v.privateAI){x.title=v.name;x.avatarFallback=v.name.slice(0,1);x.avatarUrl=groupAvatar(v.avatar)}
         if(v.lastMid && Number(v.lastMid)>(x.lastMid||0)){
             x.lastMid=Number(v.lastMid)
             x.lastPreview=v.lastText
@@ -105,7 +135,7 @@ Item {
             delete inbox[sid]
             if(activeSessionId===sid){
                 activeSessionId="";activeSession=null;activeGroupMembers=[]
-                activeMessages=[];bots=[];aiThinking=false
+                activeMessages=[];bots=[];aiThinking=false;botMemory=null;botMemoryLoading=false
             }
             entered()
         })
@@ -118,7 +148,7 @@ Item {
     function refreshGroup(){
         if(activeSession?.chatType!=="group")return
         let gid=activeSession.targetId,sid=activeSessionId
-        req("group",{gid},d=>{if(sid===activeSessionId)activeGroupMembers=d.members.map(person)})
+        req("group",{gid},d=>{if(d&&d.group)applyGroupInfo(d.group);if(sid===activeSessionId&&d&&d.members)activeGroupMembers=d.members.map(person)})
         changeBot("bots",{})
     }
     function changeBot(op,params){
@@ -131,6 +161,7 @@ Item {
     function selectSession(sid){
         let x=sessions.find(r=>r.sessionId===sid)
         if(!x)return
+        if(activeSessionId!==sid){botMemory=null;botMemoryLoading=false}
         activeSession=x;activeSessionId=sid;activeGroupMembers=[];bots=[]
         activeMessages=inbox[sid]||[]
         refreshGroup()
@@ -185,18 +216,19 @@ Item {
         if(list.some(row=>row.msgId===m.mid))return
         let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
         let ai=Number(m.from)<0
-        let row={senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:ai?"ai":"human",targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,file:m.file||null}
+        let sys=Number(m.from)===0
+        let row={senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,file:m.file||null}
         list=list.concat([row]).sort((a,b)=>Number(a.msgId)-Number(b.msgId)).slice(-500)
         inbox[sid]=list
         if(activeSessionId===sid)activeMessages=list
-        if(push&&!own&&(activeSessionId!==sid||Qt.application.state!==Qt.ApplicationActive))x.unread++
+        if(push&&!own&&!sys&&(activeSessionId!==sid||Qt.application.state!==Qt.ApplicationActive))x.unread++
         let last=list[list.length-1]
         if(Number(last.msgId)>=(x.lastMid||0)){
             x.lastMid=Number(last.msgId)
             x.lastPreview=last.rawText
             x.lastTime=last.msgTime
         }
-        if(push&&!own&&activeSessionId===sid)markVisible()
+        if(push&&!own&&!sys&&activeSessionId===sid)markVisible()
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&push)aiThinking=false
     }
@@ -215,7 +247,7 @@ Item {
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
-        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};pending={};aiThinking=false;transfer=""
+        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};pending={};aiThinking=false;transfer="";botMemory=null;botMemoryLoading=false
     }
     function logout(){reset();wire.close();retry.restart()}
     Timer{id:retry;interval:1200;onTriggered:if(!demoMode&&!wire.connected)wire.open()}
@@ -235,6 +267,13 @@ Item {
                 if(s.activeSession?.chatType==="group" && s.activeSession.targetId===msg.gid)s.refreshGroup()
                 else if(s.sessions.some(x=>x.privateAI && x.targetId===msg.gid))
                     s.req("bots",{gid:msg.gid},d=>s.applyBots("group_"+msg.gid,d.bots))
+                else if(s.sessions.some(x=>x.chatType==="group" && !x.privateAI && x.targetId===msg.gid))
+                    s.req("group",{gid:msg.gid},d=>{if(d&&d.group)s.applyGroupInfo(d.group)})
+                return
+            }
+            if(msg.type==="botMemoryChanged"){
+                if(s.botMemory && ((String(s.botMemory.gid)===String(msg.gid) && String(s.botMemory.bid)===String(msg.bid)) || (s.activeSessionId==="group_"+msg.gid && String(s.botMemory.bid)===String(msg.bid))))
+                    s.loadBotMemory(msg.gid,msg.bid)
                 return
             }
             if(msg.type==="message"){s.receive(msg.message,true);return}

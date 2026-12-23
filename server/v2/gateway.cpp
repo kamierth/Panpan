@@ -43,6 +43,7 @@
 #include "configs.h"
 #include "chat.h"
 #include "files.h"
+#include "memory.h"
 
 #include <atomic>
 #include <condition_variable>
@@ -113,6 +114,22 @@ int utf8Len(const std::string& s) {
         ++n;
     }
     return n;
+}
+
+bool isDigits(const std::string& s) {
+    if (s.empty()) return false;
+    for (char c : s)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+sqlite3_int64 parseId(const std::string& s) {
+    if (!isDigits(s)) throw std::invalid_argument("参数格式错误");
+    try {
+        return std::stoll(s);
+    } catch (...) {
+        throw std::invalid_argument("参数格式错误");
+    }
 }
 
 std::string jsonStr(const Json::Value& v) {
@@ -204,7 +221,7 @@ private:
 // ---- 任务与有界队列 ----
 // 两种任务共用一条队列，保证 AI 回调与客户端请求在同一个 DB 工作线程上串行处理。
 struct Task {
-    enum class Kind { Request, BotReply } kind = Kind::Request;
+    enum class Kind { Request, BotReply, Compact } kind = Kind::Request;
 
     // Request 字段：
     drogon::WebSocketConnectionPtr conn;
@@ -215,7 +232,12 @@ struct Task {
     // BotReply 字段（AI 回调回到工作线程后使用）：
     std::string botUid;   // 提问发起方 uid
     bool botOk = false;   // AI 是否成功
-    std::string answer;   // 成功为回答文本，失败为中文安全提示
+    std::string answer;   // 成功为回答/摘要文本，失败为中文安全提示
+
+    // Compact 字段（记忆压缩回调回到工作线程后使用）：
+    std::int64_t gid = 0;
+    std::int64_t bid = 0;
+    std::int64_t untilMid = 0;   // 成功后写入 summarized_until_mid
 };
 
 class TaskQueue {
@@ -316,6 +338,30 @@ public:
     }
 
 private:
+    // 记忆压缩并发防护：key 为 "gid:bid"。读写主要发生在工作线程，
+    // 但队列满时 endCompaction 会从 AI 回调线程调用，故加锁。
+    std::mutex compMu_;
+    std::unordered_set<std::string> compacting_;
+
+    static std::string compKey(std::int64_t gid, std::int64_t bid) {
+        return std::to_string(gid) + ":" + std::to_string(bid);
+    }
+
+    bool isCompacting(std::int64_t gid, std::int64_t bid) {
+        std::lock_guard<std::mutex> lk(compMu_);
+        return compacting_.count(compKey(gid, bid)) != 0;
+    }
+
+    bool beginCompaction(std::int64_t gid, std::int64_t bid) {
+        std::lock_guard<std::mutex> lk(compMu_);
+        return compacting_.insert(compKey(gid, bid)).second;
+    }
+
+    void endCompaction(std::int64_t gid, std::int64_t bid) {
+        std::lock_guard<std::mutex> lk(compMu_);
+        compacting_.erase(compKey(gid, bid));
+    }
+
     void start() {
         const char* path = std::getenv("RELAY_DB");
         const std::string dbPath = (path && *path) ? path : "relaychat.sqlite3";
@@ -335,6 +381,7 @@ private:
             relay::initChat(db);
             relay::initFiles(db);
             relay::initBots(db);
+            relay::initMemory(db);
             relay::initConfigs(db);
         } catch (const std::exception& e) {
             std::cerr << "[v2 gateway] 数据库初始化失败: " << e.what() << std::endl;
@@ -353,6 +400,8 @@ private:
                 }
                 if (t.kind == Task::Kind::BotReply)
                     processBotReply(t);
+                else if (t.kind == Task::Kind::Compact)
+                    processCompact(t);
                 else if (t.op=="send") {
                     auto batch=queue.takeSends(t);
                     if (batch.empty()) process(t);
@@ -409,7 +458,8 @@ private:
         const bool accountOp =
             op == "register" || op == "login" || op == "profile" || op == "user";
         const bool chatOp =
-            op == "create" || op == "join" || op == "group" || op == "list" ||
+            op == "create" || op == "renameGroup" || op == "groupAvatar" ||
+            op == "join" || op == "group" || op == "list" ||
             op == "hideSession" || op == "restoreSession" ||
             op == "send" || op == "markRead" || op == "history" || op == "findGroup";
         const bool fileOp =
@@ -419,7 +469,8 @@ private:
             op == "bots" || op == "addBot" || op == "removeBot" || op == "askBot" ||
             op == "createPrivateBot" || op == "botAvatar" || op == "renameBot" || op == "deletePrivateBot";
         const bool configOp = op == "testConfig" || op == "configs" || op == "saveConfig" || op == "deleteConfig";
-        if (!configOp && !accountOp && !chatOp && !fileOp && !botOp) {
+        const bool memoryOp = op == "botMemory" || op == "clearBotMemory" || op == "compactBot";
+        if (!configOp && !accountOp && !chatOp && !fileOp && !botOp && !memoryOp) {
             sendError(t.conn, t.id, op, "未知操作");
             return;
         }
@@ -460,6 +511,7 @@ private:
                     throw std::invalid_argument("无法测试，请检查服务商或稍后重试");
                 return;
             }
+            if (op == "compactBot") { handleCompactBot(t, uid); return; }
             Json::Value data;
             std::vector<std::string> recipients;
             if (op == "addBot" || op == "createPrivateBot") {
@@ -474,6 +526,11 @@ private:
                 data = relay::chat(db, uid, t.req, recipients);
             else if (fileOp)
                 data = relay::files(db, uid, t.req, recipients);
+            else if (op == "botMemory" || op == "clearBotMemory") {
+                auto gid = parseId(t.req.get("gid","").asString());
+                auto bid = parseId(t.req.get("bid","").asString());
+                data = relay::memory(db, uid, t.req, isCompacting(gid, bid));
+            }
             else
                 data = relay::bots(db, uid, t.req, recipients);
 
@@ -517,21 +574,37 @@ private:
                     for(auto& c:online.collect(recipients)) if(c && c->connected()) sendJson(c,ev);
                 }
             }
-            if (op == "botAvatar" || op == "renameBot" || op == "join" || op == "addBot" || op == "removeBot") {
+            Json::Value notice;
+            std::vector<std::string> noticeRecipients;
+            if (data.isObject() && data.isMember("_notice")) {
+                notice = data["_notice"];
+                noticeRecipients = recipients;
+                data.removeMember("_notice");
+            }
+            if (op == "renameGroup" || op == "groupAvatar" ||
+                op == "botAvatar" || op == "renameBot" || op == "join" || op == "addBot" || op == "removeBot") {
+                std::vector<std::string> groupRecipients;
                 Json::Value lookup;
                 lookup["op"] = "group";
                 lookup["gid"] = t.req["gid"];
-                auto info = relay::chat(db, uid, lookup, recipients);
+                auto info = relay::chat(db, uid, lookup, groupRecipients);
                 for (const auto& user : info["members"])
-                    recipients.push_back(user["uid"].asString());
+                    groupRecipients.push_back(user["uid"].asString());
                 Json::Value change;
                 change["type"] = "groupChanged";
                 change["gid"] = lookup["gid"];
                 auto payload = jsonStr(change);
-                for (auto& c : online.collect(recipients))
+                for (auto& c : online.collect(groupRecipients))
                     if (c && c != t.conn && c->connected()) c->send(payload);
             }
             sendOk(t.conn, t.id, op, data);
+
+            if (!notice.isNull())
+                broadcast(notice, noticeRecipients);
+
+            // clearBotMemory 成功后广播 botMemoryChanged 给在线群成员。
+            if (op == "clearBotMemory")
+                broadcastMemoryChanged(t.req["gid"].asString(), t.req["bid"].asString());
 
             // send / finishFile 提交成功后分发消息推送，含发件人，按连接去重。
             if ((op == "send" || op == "finishFile") && data.isMember("message"))
@@ -545,12 +618,28 @@ private:
         }
     }
 
-    // askBot：bots 返回 {message,prompt,botName,botAvatar}，prompt 禁止下发。
+    // askBot：bots 返回 {message,prompt,botName,botAvatar,cid,owner}，prompt/cid/owner 禁止下发。
     void handleAskBot(const Task& t, const std::string& uid, const Json::Value& data,
                       const std::vector<std::string>& recipients) {
         const std::string prompt = data.isMember("prompt") && data["prompt"].isString()
                                        ? data["prompt"].asString()
                                        : std::string();
+        const std::string text = t.req.isMember("text") && t.req["text"].isString()
+                                     ? t.req["text"].asString()
+                                     : std::string();
+        const auto gid = parseId(t.req.get("gid","").asString());
+        const auto bid = parseId(t.req.get("bid","").asString());
+        const std::string askerName =
+            data.isMember("message") && data["message"].isMember("name")
+                ? data["message"]["name"].asString() : std::string();
+        const sqlite3_int64 questionMid =
+            data.isMember("message") && data["message"].isMember("mid")
+                ? parseId(data["message"]["mid"].asString()) : 0;
+
+        // 先组装上下文（读 DB，可能抛业务错误），避免 sendOk 后再失败造成重复响应。
+        auto messages = relay::assembleContext(db, gid, bid, prompt, questionMid,
+                                               askerName, text);
+
         Json::Value resp = data;
         auto cid = data.get("cid","").asString();
         ai::Config config;
@@ -564,10 +653,6 @@ private:
         // 先广播提问（data.message 为提问消息，含发件人）。
         if (resp.isMember("message"))
             broadcast(resp["message"], recipients);
-
-        const std::string text = t.req.isMember("text") && t.req["text"].isString()
-                                     ? t.req["text"].asString()
-                                     : std::string();
 
         auto conn = t.conn;
         const std::string id = t.id;
@@ -586,8 +671,10 @@ private:
             if (!queue.tryPush(std::move(bt)))
                 sendError(conn, id, "askBot", "服务器繁忙，请稍后重试");
         };
-        bool accepted = cid.empty() ? ai::submit(prompt,text,callback)
-                                    : ai::submitConfigured(std::move(config),prompt,text,callback);
+        bool accepted = cid.empty()
+                            ? ai::submitMessages(std::move(messages), callback)
+                            : ai::submitConfiguredMessages(std::move(config),
+                                                           std::move(messages), callback);
         if (!accepted)
             sendError(conn, t.id, "askBot", "AI 服务不可用或繁忙，请稍后重试");
     }
@@ -603,11 +690,112 @@ private:
             std::vector<std::string> recipients;
             Json::Value msg = relay::botReply(db, t.botUid, t.req, t.answer, recipients);
             broadcast(msg["message"], recipients);
+            maybeAutoCompact(t.req);
         } catch (const std::invalid_argument& e) {
             sendError(t.conn, t.id, "askBot", e.what());
         } catch (...) {
             sendError(t.conn, t.id, "askBot", "服务器内部错误");
         }
+    }
+
+    // ---- 记忆压缩：手动触发 / 后台自动触发 / 完成回写 ----
+
+    void handleCompactBot(const Task& t, const std::string& uid) {
+        const auto gid = parseId(t.req.get("gid","").asString());
+        const auto bid = parseId(t.req.get("bid","").asString());
+        relay::validateCompact(db, uid, gid, bid);
+        if (isCompacting(gid, bid)) throw std::invalid_argument("正在压缩记忆，请稍候");
+        auto job = relay::prepareCompaction(db, gid, bid, 2);
+        if (!job.hasWork) throw std::invalid_argument("当前对话轮数较少，暂无需压缩");
+        ai::Config cfg;
+        const ai::Config* cfgPtr = nullptr;
+        if (!job.cid.empty()) {
+            cfg = relay::getConfig(db, job.ownerUid, job.cid);
+            cfgPtr = &cfg;
+        }
+        if (!startCompaction(gid, bid, job.untilMid, std::move(job.messages), cfgPtr))
+            throw std::invalid_argument("AI 服务不可用或繁忙，请稍后重试");
+        Json::Value out;
+        out["started"] = true;
+        out["memory"] = relay::memoryView(db, gid, bid, true);
+        sendOk(t.conn, t.id, "compactBot", out);
+    }
+
+    bool startCompaction(std::int64_t gid, std::int64_t bid, std::int64_t untilMid,
+                         std::vector<ai::Message> messages, const ai::Config* cfg) {
+        beginCompaction(gid, bid);
+        auto cb = [this, gid, bid, untilMid](bool ok, std::string summary) {
+            // AI 后台线程：仅投递任务，不访问 sqlite3*。
+            Task ct;
+            ct.kind = Task::Kind::Compact;
+            ct.gid = gid;
+            ct.bid = bid;
+            ct.untilMid = untilMid;
+            ct.botOk = ok;
+            ct.answer = std::move(summary);
+            if (!queue.tryPush(std::move(ct))) endCompaction(gid, bid);
+        };
+        bool accepted = false;
+        try {
+            accepted = cfg ? ai::submitConfiguredMessages(*cfg, std::move(messages), std::move(cb))
+                           : ai::submitMessages(std::move(messages), std::move(cb));
+        } catch (...) {
+            accepted = false;  // 提交抛异常也视为未受理，释放占位
+        }
+        if (!accepted) endCompaction(gid, bid);
+        return accepted;
+    }
+
+    // botReply 写入回答后检查是否触发后台自动压缩（>=16 条或 >=3600 tokens，保留最新 6 条）。
+    void maybeAutoCompact(const Json::Value& req) {
+        try {
+            const auto gid = parseId(req.get("gid","").asString());
+            const auto bid = parseId(req.get("bid","").asString());
+            if (isCompacting(gid, bid)) return;
+            const auto stats = relay::uncompressedStats(db, gid, bid);
+            if (stats.count < 16 && stats.tokens < 3600.0) return;
+            auto job = relay::prepareCompaction(db, gid, bid, 6);
+            if (!job.hasWork) return;
+            ai::Config cfg;
+            const ai::Config* cfgPtr = nullptr;
+            if (!job.cid.empty()) {
+                cfg = relay::getConfig(db, job.ownerUid, job.cid);
+                cfgPtr = &cfg;
+            }
+            startCompaction(gid, bid, job.untilMid, std::move(job.messages), cfgPtr);
+        } catch (...) {
+            // 后台尽力而为，出错不打断回答流程。
+        }
+    }
+
+    // 工作线程处理压缩完成：回写摘要、解除占位、广播 botMemoryChanged。
+    // 失败也广播，使客户端能解除 compacting:true 的占用态。
+    void processCompact(const Task& t) {
+        endCompaction(t.gid, t.bid);
+        if (t.botOk) {
+            try {
+                relay::saveSummary(db, t.gid, t.bid, t.untilMid, t.answer);
+            } catch (const std::exception& e) {
+                std::cerr << "[v2 gateway] 记忆压缩失败: " << e.what() << std::endl;
+            }
+        }
+        broadcastMemoryChanged(std::to_string(t.gid), std::to_string(t.bid));
+    }
+
+    void broadcastMemoryChanged(const std::string& gidStr, const std::string& bidStr) {
+        std::vector<std::string> recipients;
+        try {
+            recipients = relay::groupMemberUids(db, parseId(gidStr));
+        } catch (...) {
+            return;
+        }
+        Json::Value ev;
+        ev["type"] = "botMemoryChanged";
+        ev["gid"] = gidStr;
+        ev["bid"] = bidStr;
+        const std::string payload = jsonStr(ev);
+        for (auto& c : online.collect(recipients))
+            if (c && c->connected()) c->send(payload);
     }
 
     void broadcast(const Json::Value& message,

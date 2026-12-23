@@ -24,4 +24,10 @@ void initChat(sqlite3* db);
 Json::Value chat(sqlite3* db, const std::string& uid,
                  const Json::Value& req, std::vector<std::string>& recipients);
 
+// 写入一条群系统通知消息（sender=0, name="system", avatar="default"），
+// 填充全部群成员 uid 到 recipients，并返回该消息 JSON 对象。
+Json::Value addGroupSystemNotice(sqlite3* db, sqlite3_int64 gid,
+                                 const std::string& text,
+                                 std::vector<std::string>& recipients);
+
 }  // namespace relay

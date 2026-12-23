@@ -15,6 +15,7 @@
 
 #include "bots.h"
 
+#include "accounts.h"
 #include "chat.h"
 
 #include <json/json.h>
@@ -318,12 +319,17 @@ Json::Value opRemoveBot(sqlite3* db, const std::string& uid, const Json::Value& 
     del.bindInt64(1, gid);
     del.bindInt64(2, bid);
     del.exec();
+    Stmt mem(db, "DELETE FROM bot_memory WHERE gid = ? AND bid = ?");
+    mem.bindInt64(1, gid);
+    mem.bindInt64(2, bid);
+    mem.exec();
     tx.commit();
   }
   return listBots(db, uid, req);
 }
 
-Json::Value opRenameBot(sqlite3* db, const std::string& uid, const Json::Value& req) {
+Json::Value opRenameBot(sqlite3* db, const std::string& uid, const Json::Value& req,
+                       std::vector<std::string>& recipients) {
   const auto gid = parseId(req.get("gid", "").asString());
   const auto bid = parseId(req.get("bid", "").asString());
   if (groupOwner(db, gid) != parseId(uid))
@@ -333,19 +339,45 @@ Json::Value opRenameBot(sqlite3* db, const std::string& uid, const Json::Value& 
   if (len < 1 || len > kBotNameMax || name.find_first_of("\r\n") != std::string::npos)
     throw std::invalid_argument("AI 名称需为 1-24 个字符，不能换行");
 
-  Tx tx(db);
-  Stmt bot(db, "UPDATE bots SET name=? WHERE gid=? AND bid=?");
-  bot.bindText(1,name);
-  bot.bindInt64(2,gid);
-  bot.bindInt64(3,bid);
-  bot.exec();
-  if (!sqlite3_changes(db)) throw std::invalid_argument("AI 不存在");
-  Stmt title(db, "UPDATE groups SET name=? WHERE gid=? AND private_ai=1");
-  title.bindText(1,name);
-  title.bindInt64(2,gid);
-  title.exec();
-  tx.commit();
-  return listBots(db,uid,req);
+  const bool priv = isPrivateGroup(db, gid);
+  std::string oldDisplayName, newDisplayName;
+  Json::Value notice;
+  {
+    Tx tx(db);
+    {
+      Stmt oldSt(db, "SELECT display_name FROM named_bots WHERE gid=? AND bid=?");
+      oldSt.bindInt64(1, gid);
+      oldSt.bindInt64(2, bid);
+      if (!oldSt.step()) throw std::invalid_argument("AI 不存在");
+      oldDisplayName = oldSt.colText(0);
+    }
+    Stmt bot(db, "UPDATE bots SET name=? WHERE gid=? AND bid=?");
+    bot.bindText(1, name);
+    bot.bindInt64(2, gid);
+    bot.bindInt64(3, bid);
+    bot.exec();
+    Stmt title(db, "UPDATE groups SET name=? WHERE gid=? AND private_ai=1");
+    title.bindText(1, name);
+    title.bindInt64(2, gid);
+    title.exec();
+    if (!priv) {
+      Stmt newSt(db, "SELECT display_name FROM named_bots WHERE gid=? AND bid=?");
+      newSt.bindInt64(1, gid);
+      newSt.bindInt64(2, bid);
+      if (newSt.step()) newDisplayName = newSt.colText(0);
+      if (!newDisplayName.empty() && newDisplayName != oldDisplayName) {
+        const std::string ownerName = getUser(db, uid).get("name", "").asString();
+        notice = addGroupSystemNotice(
+            db, gid,
+            "「" + ownerName + "」将 AI「" + oldDisplayName + "」改名为「" + newDisplayName + "」",
+            recipients);
+      }
+    }
+    tx.commit();
+  }
+  Json::Value out = listBots(db, uid, req);
+  if (!notice.isNull()) out["_notice"] = std::move(notice);
+  return out;
 }
 
 Json::Value opDeletePrivateBot(sqlite3* db, const std::string& uid, const Json::Value& req) {
@@ -360,6 +392,7 @@ Json::Value opDeletePrivateBot(sqlite3* db, const std::string& uid, const Json::
       "DELETE FROM messages WHERE kind='group' AND target=?",
       "DELETE FROM read_state WHERE kind='group' AND target=?",
       "DELETE FROM bots WHERE gid=?",
+      "DELETE FROM bot_memory WHERE gid=?",
       "DELETE FROM group_members WHERE gid=?",
       "DELETE FROM groups WHERE gid=? AND private_ai=1"}) {
     Stmt del(db,sql);
@@ -371,7 +404,8 @@ Json::Value opDeletePrivateBot(sqlite3* db, const std::string& uid, const Json::
 }
 
 // botAvatar：仅群主（私密群即本人）可修改机器人头像。
-Json::Value opBotAvatar(sqlite3* db, const std::string& uid, const Json::Value& req) {
+Json::Value opBotAvatar(sqlite3* db, const std::string& uid, const Json::Value& req,
+                       std::vector<std::string>& recipients) {
   sqlite3_int64 me = parseId(uid);
   sqlite3_int64 gid = parseId(req.get("gid", "").asString());
   sqlite3_int64 bid = parseId(req.get("bid", "").asString());
@@ -381,16 +415,35 @@ Json::Value opBotAvatar(sqlite3* db, const std::string& uid, const Json::Value& 
   const std::string avatar = req.get("avatar", "").asString();
   validateAvatar(avatar);
 
+  const bool priv = isPrivateGroup(db, gid);
+  Json::Value notice;
   {
     Tx tx(db);
+    std::string displayName;
+    {
+      Stmt st(db, "SELECT display_name FROM named_bots WHERE gid = ? AND bid = ?");
+      st.bindInt64(1, gid);
+      st.bindInt64(2, bid);
+      if (!st.step()) throw std::invalid_argument("AI 不存在");
+      displayName = st.colText(0);
+    }
     Stmt upd(db, "UPDATE bots SET avatar = ? WHERE gid = ? AND bid = ?");
     upd.bindText(1, avatar);
     upd.bindInt64(2, gid);
     upd.bindInt64(3, bid);
     upd.exec();
+    if (!priv) {
+      const std::string ownerName = getUser(db, uid).get("name", "").asString();
+      const std::string text = (avatar == "default")
+                                   ? ("「" + ownerName + "」恢复了 AI「" + displayName + "」的默认头像")
+                                   : ("「" + ownerName + "」更换了 AI「" + displayName + "」的头像");
+      notice = addGroupSystemNotice(db, gid, text, recipients);
+    }
     tx.commit();
   }
-  return listBots(db, uid, req);
+  Json::Value out = listBots(db, uid, req);
+  if (!notice.isNull()) out["_notice"] = std::move(notice);
+  return out;
 }
 
 // createPrivateBot：原子创建私密群（仅本人为成员）+ 唯一 AI，返回群与机器人列表。
@@ -562,9 +615,9 @@ Json::Value bots(sqlite3* db, const std::string& uid, const Json::Value& req,
   if (op == "bots") return listBots(db, uid, req);
   if (op == "addBot") return opAddBot(db, uid, req);
   if (op == "removeBot") return opRemoveBot(db, uid, req);
-  if (op == "renameBot") return opRenameBot(db, uid, req);
+  if (op == "renameBot") return opRenameBot(db, uid, req, recipients);
   if (op == "deletePrivateBot") return opDeletePrivateBot(db, uid, req);
-  if (op == "botAvatar") return opBotAvatar(db, uid, req);
+  if (op == "botAvatar") return opBotAvatar(db, uid, req, recipients);
   if (op == "createPrivateBot") return opCreatePrivateBot(db, uid, req);
   if (op == "askBot") return opAskBot(db, uid, req, recipients);
   throw std::invalid_argument("未知操作");

@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace ai {
 
@@ -17,6 +18,12 @@ struct Config {
   std::string baseUrl;
   bool probe = false;
   std::string key;       // API 密钥（仅经匿名管道进入请求头，不落盘、不进命令行）
+};
+
+// 一条多轮对话消息（role 取值 system/user/assistant）。
+struct Message {
+  std::string role;
+  std::string content;
 };
 
 // 服务是否具备回答能力：已配置非空 DEEPSEEK_API_KEY，且系统 PATH 中能找到 curl。
@@ -37,5 +44,13 @@ bool submit(std::string prompt, std::string text,
 // 语义与 submit 一致：非阻塞，失败返回 false 不回调，成功后台恰好回调一次。
 bool submitConfigured(Config config, std::string prompt, std::string text,
                       std::function<void(bool, std::string)> done);
+
+// 多轮对话接口：直接提交消息序列，用于携带完整上下文（历史 + 摘要）。
+// 语义与 submit / submitConfigured 一致：非阻塞，失败返回 false 不回调，
+// 成功后台恰好回调一次 done(ok, answer)。
+bool submitMessages(std::vector<Message> messages,
+                    std::function<void(bool, std::string)> done);
+bool submitConfiguredMessages(Config config, std::vector<Message> messages,
+                              std::function<void(bool, std::string)> done);
 
 } // namespace ai

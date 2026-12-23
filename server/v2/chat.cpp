@@ -30,6 +30,16 @@ namespace {
 constexpr int kNameMaxLen = 24;
 constexpr int kTextMaxLen = 2000;
 constexpr int kHistoryDefault = 50;
+constexpr std::size_t kAvatarMax = 16000;
+constexpr const char* kAvatarPrefix = "data:image/jpeg;base64,";
+
+void validateGroupAvatar(const std::string& a) {
+  if (a == "default") return;
+  static const std::string prefix = kAvatarPrefix;
+  if (a.size() > kAvatarMax || a.compare(0, prefix.size(), prefix) != 0)
+    throw std::invalid_argument(
+        "头像须为 default 或 data:image/jpeg;base64,... 且不超过 16000 字符");
+}
 
 std::int64_t nowMs() {
   using namespace std::chrono;
@@ -181,7 +191,7 @@ struct Tx {
 // ---------- 内部查询 ----------
 
 Json::Value getGroup(sqlite3* db, sqlite3_int64 gid) {
-  Stmt st(db, "SELECT gid, name, owner, private_ai FROM groups WHERE gid = ?");
+  Stmt st(db, "SELECT gid, name, owner, private_ai, avatar FROM groups WHERE gid = ?");
   st.bindInt64(1, gid);
   if (!st.step()) throw std::invalid_argument("群不存在");
   Json::Value g;
@@ -189,6 +199,7 @@ Json::Value getGroup(sqlite3* db, sqlite3_int64 gid) {
   g["name"] = st.colText(1);
   g["owner"] = std::to_string(st.colInt64(2));
   g["privateAI"] = st.colInt64(3) == 1;
+  g["avatar"] = st.colText(4);
   return g;
 }
 
@@ -292,8 +303,80 @@ Json::Value opCreate(sqlite3* db, const std::string& uid, const Json::Value& req
   g["gid"] = std::to_string(gid);
   g["name"] = name;
   g["owner"] = uid;
+  g["avatar"] = "default";
   Json::Value out;
   out["group"] = g;
+  return out;
+}
+
+Json::Value opRenameGroup(sqlite3* db, const std::string& uid,
+                          const Json::Value& req,
+                          std::vector<std::string>& recipients) {
+  const sqlite3_int64 me = parseId(uid);
+  const sqlite3_int64 gid = parseId(req.get("gid", "").asString());
+  Json::Value cur = getGroup(db, gid);
+  if (cur.get("privateAI", false).asBool())
+    throw std::invalid_argument("私聊 AI 群不支持修改群名称");
+  if (parseId(cur["owner"].asString()) != me)
+    throw std::invalid_argument("仅群主可修改群名称");
+
+  const std::string name = trim(req.get("name", "").asString());
+  const int len = utf8Len(name);
+  if (len < 1 || len > kNameMaxLen || name.find_first_of("\r\n") != std::string::npos)
+    throw std::invalid_argument("群名称需为 1-24 个字符，不能换行");
+
+  const std::string oldName = cur["name"].asString();
+  Json::Value notice;
+  if (name != oldName) {
+    const std::string ownerName = getUser(db, uid).get("name", "").asString();
+    Tx tx(db);
+    Stmt upd(db, "UPDATE groups SET name = ? WHERE gid = ? AND private_ai = 0");
+    upd.bindText(1, name);
+    upd.bindInt64(2, gid);
+    upd.exec();
+    notice = addGroupSystemNotice(
+        db, gid, "群主「" + ownerName + "」将群名称修改为「" + name + "」", recipients);
+    tx.commit();
+  }
+
+  Json::Value out;
+  out["group"] = getGroup(db, gid);
+  if (!notice.isNull()) out["_notice"] = std::move(notice);
+  return out;
+}
+
+Json::Value opGroupAvatar(sqlite3* db, const std::string& uid,
+                          const Json::Value& req,
+                          std::vector<std::string>& recipients) {
+  const sqlite3_int64 me = parseId(uid);
+  const sqlite3_int64 gid = parseId(req.get("gid", "").asString());
+  Json::Value cur = getGroup(db, gid);
+  if (cur.get("privateAI", false).asBool())
+    throw std::invalid_argument("私聊 AI 群不支持更换群头像");
+  if (parseId(cur["owner"].asString()) != me)
+    throw std::invalid_argument("仅群主可更换群头像");
+
+  const std::string avatar = req.get("avatar", "").asString();
+  validateGroupAvatar(avatar);
+
+  const std::string ownerName = getUser(db, uid).get("name", "").asString();
+  const std::string text = (avatar == "default")
+                               ? ("群主「" + ownerName + "」恢复了默认群头像")
+                               : ("群主「" + ownerName + "」更换了群头像");
+  Json::Value notice;
+  {
+    Tx tx(db);
+    Stmt upd(db, "UPDATE groups SET avatar = ? WHERE gid = ? AND private_ai = 0");
+    upd.bindText(1, avatar);
+    upd.bindInt64(2, gid);
+    upd.exec();
+    notice = addGroupSystemNotice(db, gid, text, recipients);
+    tx.commit();
+  }
+
+  Json::Value out;
+  out["group"] = getGroup(db, gid);
+  out["_notice"] = std::move(notice);
   return out;
 }
 
@@ -416,7 +499,7 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
     pos.bindInt64(3,st.colInt64(0));
     if (pos.step() && pos.colInt64(0)<st.colInt64(1)) {
       Stmt count(db, group ?
-        "SELECT count(*) FROM messages WHERE kind='group' AND target=? AND sender<>? AND mid>?" :
+        "SELECT count(*) FROM messages WHERE kind='group' AND target=? AND sender<>? AND sender<>0 AND mid>?" :
         "SELECT count(*) FROM messages WHERE kind='dm' AND sender=? AND target=? AND mid>?");
       count.bindInt64(1,st.colInt64(0));
       count.bindInt64(2,me);
@@ -595,7 +678,8 @@ void initChat(sqlite3* db) {
       "gid INTEGER PRIMARY KEY AUTOINCREMENT,"
       "name TEXT NOT NULL,"
       "owner INTEGER NOT NULL,"
-      "private_ai INTEGER NOT NULL DEFAULT 0"
+      "private_ai INTEGER NOT NULL DEFAULT 0,"
+      "avatar TEXT NOT NULL DEFAULT 'default'"
       ");",
       "CREATE TABLE IF NOT EXISTS group_members ("
       "gid INTEGER NOT NULL,"
@@ -635,12 +719,15 @@ void initChat(sqlite3* db) {
     }
   }
 
-  // 旧库迁移：groups 表若尚无 private_ai 列则补齐，兼容既有数据。
+  // 旧库迁移：groups 表若尚无 private_ai / avatar 列则补齐，兼容既有数据。
   bool hasPrivateAi = false;
+  bool hasAvatar = false;
   {
     Stmt st(db, "PRAGMA table_info(groups)");
     while (st.step()) {
-      if (st.colText(1) == "private_ai") { hasPrivateAi = true; break; }
+      const std::string col = st.colText(1);
+      if (col == "private_ai") hasPrivateAi = true;
+      else if (col == "avatar") hasAvatar = true;
     }
   }
   if (!hasPrivateAi) {
@@ -653,6 +740,51 @@ void initChat(sqlite3* db) {
       throw std::runtime_error(m);
     }
   }
+  if (!hasAvatar) {
+    char* err = nullptr;
+    if (sqlite3_exec(db,
+                     "ALTER TABLE groups ADD COLUMN avatar TEXT NOT NULL DEFAULT 'default'",
+                     nullptr, nullptr, &err) != SQLITE_OK) {
+      std::string m = err ? err : "初始化聊天模块失败";
+      sqlite3_free(err);
+      throw std::runtime_error(m);
+    }
+  }
+}
+
+Json::Value addGroupSystemNotice(sqlite3* db, sqlite3_int64 gid,
+                                 const std::string& text,
+                                 std::vector<std::string>& recipients) {
+  recipients.clear();
+  {
+    Stmt st(db, "SELECT uid FROM group_members WHERE gid = ? ORDER BY uid");
+    st.bindInt64(1, gid);
+    while (st.step()) recipients.push_back(std::to_string(st.colInt64(0)));
+  }
+
+  const std::int64_t ts = nowMs();
+  sqlite3_int64 mid = 0;
+  {
+    Stmt ins(db,
+             "INSERT INTO messages(kind, target, sender, name, avatar, text, ts) "
+             "VALUES('group', ?, 0, 'system', 'default', ?, ?)");
+    ins.bindInt64(1, gid);
+    ins.bindText(2, text);
+    ins.bindInt64(3, ts);
+    ins.exec();
+    mid = sqlite3_last_insert_rowid(db);
+  }
+
+  Json::Value message;
+  message["mid"] = std::to_string(mid);
+  message["kind"] = "group";
+  message["target"] = std::to_string(gid);
+  message["from"] = "0";
+  message["name"] = "system";
+  message["avatar"] = "default";
+  message["text"] = text;
+  message["ts"] = static_cast<Json::Int64>(ts);
+  return message;
 }
 
 Json::Value chat(sqlite3* db, const std::string& uid,
@@ -660,6 +792,8 @@ Json::Value chat(sqlite3* db, const std::string& uid,
   recipients.clear();
   const std::string op = req.get("op", "").asString();
   if (op == "create") return opCreate(db, uid, req);
+  if (op == "renameGroup") return opRenameGroup(db, uid, req, recipients);
+  if (op == "groupAvatar") return opGroupAvatar(db, uid, req, recipients);
   if (op == "join") return opJoin(db, uid, req);
   if (op == "findGroup") {
     const auto group = getGroup(db, parseId(req.get("gid", "").asString()));
