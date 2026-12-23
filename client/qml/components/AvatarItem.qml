@@ -38,7 +38,7 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: root.effectiveRadius
-        readonly property bool logo: /\/(deepseek|gemini|openai)\.png$/.test(root.source)
+        readonly property bool logo: /\/(deepseek|gemini|openai|kimi|glm)\.png$/.test(root.source)
         color: logo ? "white" : root.hasImage ? "transparent" : root.fallbackColor
 
         Image {
@@ -46,8 +46,10 @@ Item {
             anchors.margins:parent.logo?Math.round(parent.width*0.13):0
             anchors.fill: parent
             visible: root.source.length > 0
-            sourceSize: root.isMascot ? Qt.size(192,192) : Qt.size(-1,-1)
+            sourceSize: root.isMascot ? Qt.size(192,192) : Qt.size(Math.max(96, Math.round(root.width * 2)), Math.max(96, Math.round(root.height * 2)))
             source: root.source
+            asynchronous: true
+            cache: true
             fillMode: Image.PreserveAspectCrop
             smooth: true
             mipmap: true

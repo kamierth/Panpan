@@ -32,4 +32,9 @@ Json::Value files(sqlite3* db, const std::string& uid,
 // file 字段：{fid,name,size,image}。messages 为 Json 数组，按 mid 关联已完成文件。
 void attachFiles(sqlite3* db, Json::Value& messages);
 
+// 读取群（含私聊 AI 群）内已完成上传的图片附件，返回 data:<mime>;base64,<b64>。
+// 校验 kind='group'、target=gid、state=1、image=1，并按魔数校验图片格式。
+// 图片不存在/无权访问/格式不支持时抛 std::invalid_argument(中文)。
+std::string readGroupImageDataUrl(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 fid);
+
 }  // namespace relay

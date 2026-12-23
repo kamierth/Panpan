@@ -41,8 +41,16 @@ Bridge::~Bridge()
 
 void Bridge::open()
 {
-    if (m_socket && m_socket->state() != QAbstractSocket::UnconnectedState)
-        return;
+    if (m_socket) {
+        const QAbstractSocket::SocketState state = m_socket->state();
+        if (state == QAbstractSocket::ClosingState) {
+            cleanupSocket();
+        } else if (state == QAbstractSocket::ConnectingState
+                   || state == QAbstractSocket::ConnectedState
+                   || state == QAbstractSocket::HostLookupState) {
+            return;
+        }
+    }
 
     cleanupSocket();
     m_manualClose = false;
@@ -187,8 +195,9 @@ void Bridge::upload(QUrl url, QString kind, QString target, bool image)
     }
 
     QSharedPointer<FileJob> job = QSharedPointer<FileJob>::create();
-    job->kind = FileJobKind::Upload;
+    job->jobType = FileJobKind::Upload;
     job->target = target.trimmed();
+    job->kind = kind;
     job->name = QFileInfo(path).fileName();
     job->image = image;
     job->data = data;
@@ -242,7 +251,7 @@ void Bridge::download(QVariantMap file, QUrl dest)
     }
 
     QSharedPointer<FileJob> job = QSharedPointer<FileJob>::create();
-    job->kind = FileJobKind::Download;
+    job->jobType = FileJobKind::Download;
     job->fid = fid;
     job->expected = file.value(QStringLiteral("size")).toLongLong();
     job->nextIndex = 0;
@@ -264,7 +273,7 @@ void Bridge::preview(QVariantMap file)
     }
 
     QSharedPointer<FileJob> job = QSharedPointer<FileJob>::create();
-    job->kind = FileJobKind::Preview;
+    job->jobType = FileJobKind::Preview;
     job->fid = fid;
     job->expected = file.value(QStringLiteral("size")).toLongLong();
     job->nextIndex = 0;
@@ -296,7 +305,7 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
     const QString op = msg.value(QStringLiteral("op")).toString();
     const QVariantMap data = msg.value(QStringLiteral("data")).toMap();
 
-    if (job->kind == FileJobKind::Upload) {
+    if (job->jobType == FileJobKind::Upload) {
         if (op == QLatin1String("beginFile")) {
             job->fid = data.value(QStringLiteral("fid")).toString();
             if (job->fid.isEmpty()) {
@@ -315,6 +324,7 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
             }
         } else if (op == QLatin1String("finishFile")) {
             emit progress(QStringLiteral("上传完成"));
+            emit fileUploaded(job->fid, job->name, job->image, job->kind, job->target);
             emit frame(msg); // 成功传出 finishFile 帧（data.message 含 file 字段）
         }
         return;
@@ -350,7 +360,7 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
 
 void Bridge::finishDownload(const QSharedPointer<FileJob> &job)
 {
-    if (job->kind == FileJobKind::Preview) {
+    if (job->jobType == FileJobKind::Preview) {
         // 校验为图片
         QBuffer buffer;
         buffer.setData(job->acc);

@@ -47,6 +47,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <functional>
@@ -130,6 +131,31 @@ sqlite3_int64 parseId(const std::string& s) {
     } catch (...) {
         throw std::invalid_argument("参数格式错误");
     }
+}
+
+// 去两端空白：ASCII 空白 + 全角空格 U+3000（UTF-8 E3 80 80）。
+std::string trim(const std::string& s) {
+    std::size_t b = 0, e = s.size();
+    auto asciiWs = [](unsigned char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f';
+    };
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        while (b < e && asciiWs(static_cast<unsigned char>(s[b]))) { ++b; changed = true; }
+        while (e > b && asciiWs(static_cast<unsigned char>(s[e - 1]))) { --e; changed = true; }
+        if (e - b >= 3 && static_cast<unsigned char>(s[b]) == 0xE3 &&
+            static_cast<unsigned char>(s[b + 1]) == 0x80 &&
+            static_cast<unsigned char>(s[b + 2]) == 0x80) {
+            b += 3; changed = true;
+        }
+        if (e - b >= 3 && static_cast<unsigned char>(s[e - 3]) == 0xE3 &&
+            static_cast<unsigned char>(s[e - 2]) == 0x80 &&
+            static_cast<unsigned char>(s[e - 1]) == 0x80) {
+            e -= 3; changed = true;
+        }
+    }
+    return s.substr(b, e - b);
 }
 
 std::string jsonStr(const Json::Value& v) {
@@ -618,15 +644,22 @@ private:
         }
     }
 
-    // askBot：bots 返回 {message,prompt,botName,botAvatar,cid,owner}，prompt/cid/owner 禁止下发。
+    // askBot：bots 返回 {message,prompt,botName,botAvatar,cid,owner,imageFid}，
+    // prompt/cid/owner/imageFid 禁止下发；imageFid 触发多模态视觉（先校验再广播）。
     void handleAskBot(const Task& t, const std::string& uid, const Json::Value& data,
                       const std::vector<std::string>& recipients) {
         const std::string prompt = data.isMember("prompt") && data["prompt"].isString()
                                        ? data["prompt"].asString()
                                        : std::string();
-        const std::string text = t.req.isMember("text") && t.req["text"].isString()
-                                     ? t.req["text"].asString()
-                                     : std::string();
+        const std::string imageFid = data.get("imageFid", "").asString();
+
+        // 组装上下文用的 text：与原请求一致；带图且为空时补默认文案。
+        std::string text = t.req.isMember("text") && t.req["text"].isString()
+                               ? t.req["text"].asString()
+                               : std::string();
+        if (trim(text).empty() && !imageFid.empty())
+            text = "请查看并分析这张图片";
+
         const auto gid = parseId(t.req.get("gid","").asString());
         const auto bid = parseId(t.req.get("bid","").asString());
         const std::string askerName =
@@ -636,17 +669,44 @@ private:
             data.isMember("message") && data["message"].isMember("mid")
                 ? parseId(data["message"]["mid"].asString()) : 0;
 
+        // 解析有效的 provider/model（同时用于 supportsVision 与头像回退）。
+        const std::string cid = data.get("cid","").asString();
+        ai::Config config;
+        std::string provider, model;
+        if (!cid.empty()) {
+            config = relay::getConfig(db, data["owner"].asString(), cid);
+            provider = config.provider;
+            model = config.model;
+        } else {
+            provider = "deepseek";
+            const char* m = std::getenv("DEEPSEEK_MODEL");
+            model = (m && *m) ? m : "deepseek-flash";
+        }
+
+        // 多模态图片：先做成员/视觉能力/图片读取校验，全部通过才广播与调用 AI，
+        // 避免 sendOk 之后再失败造成重复响应。
+        std::string imageDataUrl;
+        if (!imageFid.empty()) {
+            const sqlite3_int64 me = parseId(uid);
+            if (!groupMember(gid, me))
+                throw std::invalid_argument("非群成员，无法提问");
+            if (!ai::supportsVision(provider, model))
+                throw std::invalid_argument(
+                    "当前 AI 使用的模型不支持多模态图片识别，请切换到支持视觉的模型（如 Gemini、豆包或 GPT）");
+            imageDataUrl = relay::readGroupImageDataUrl(db, gid, parseId(imageFid));
+        }
+
         // 先组装上下文（读 DB，可能抛业务错误），避免 sendOk 后再失败造成重复响应。
         auto messages = relay::assembleContext(db, gid, bid, prompt, questionMid,
                                                askerName, text);
+        if (!imageDataUrl.empty())
+            messages.back().imageDataUrls.push_back(imageDataUrl);
 
         Json::Value resp = data;
-        auto cid = data.get("cid","").asString();
-        ai::Config config;
-        if (!cid.empty()) config = relay::getConfig(db,data["owner"].asString(),cid);
         resp.removeMember("owner");
         resp.removeMember("cid");
-        resp.removeMember("prompt");  // 绝不把 prompt 暴露给客户端。
+        resp.removeMember("prompt");    // 绝不把 prompt 暴露给客户端。
+        resp.removeMember("imageFid");  // 内部字段，剥离。
 
         sendOk(t.conn, t.id, "askBot", resp);
 
@@ -673,8 +733,8 @@ private:
         };
         bool accepted = cid.empty()
                             ? ai::submitMessages(std::move(messages), callback)
-                            : ai::submitConfiguredMessages(std::move(config),
-                                                           std::move(messages), callback);
+                            : ai::submitConfiguredMessages(
+                                  std::move(config), std::move(messages), callback);
         if (!accepted)
             sendError(conn, t.id, "askBot", "AI 服务不可用或繁忙，请稍后重试");
     }
@@ -810,6 +870,22 @@ private:
         for (auto& c : targets)
             if (c && c->connected())
                 c->send(payload);
+    }
+
+    // 群成员校验（多模态 askBot 前置检查用）。
+    bool groupMember(sqlite3_int64 gid, sqlite3_int64 uid) {
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db,
+                               "SELECT 1 FROM group_members WHERE gid = ? AND uid = ?",
+                               -1, &st, nullptr) != SQLITE_OK) {
+            if (st) sqlite3_finalize(st);
+            throw std::runtime_error("数据库错误");
+        }
+        sqlite3_bind_int64(st, 1, gid);
+        sqlite3_bind_int64(st, 2, uid);
+        const bool found = (sqlite3_step(st) == SQLITE_ROW);
+        sqlite3_finalize(st);
+        return found;
     }
 };
 

@@ -81,11 +81,10 @@ async def main():
         assert private["group"]["privateAI"]
         assert private["bots"][0]["provider"]=="deepseek"
         gid = private["group"]["gid"]
-        for image in (True, False):
-            error = await a.expect_error("beginFile", kind="group",target=gid,
-                                         name="test.png" if image else "test.txt",size=32,image=image)
-            assert "AI 私聊" in error
-        print("PASS private AI rejects pictures and files")
+        error = await a.expect_error("beginFile", kind="group", target=gid,
+                                     name="test.txt", size=32, image=False)
+        assert "AI 私聊" in error
+        print("PASS private AI rejects non-image files")
         bid = private["bots"][0]["bid"]
         for op in ["join", "findGroup", "group", "bots"]:
             await b.expect_error(op, gid=gid)

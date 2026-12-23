@@ -25,9 +25,10 @@ void initBots(sqlite3* db);
 //   - createPrivateBot {name,prompt,avatar,cid} 原子创建私密群（仅本人为成员、
 //     含唯一 AI），返回 {group:{gid,name,owner,privateAI:true},bots:[...]}；
 //   - botAvatar {gid,bid,avatar} 仅群主（私密群即本人）可改，返回 {bots:[...]}；
-//   - askBot 返回 {message,prompt,botName,botAvatar,cid,owner}，其中 prompt/cid/owner
-//     仅供 gateway 内部使用（prompt 交给 ai 接口、cid/owner 用于校验配置归属），
-//     gateway 下发前剥离，绝不下发给客户端或他人；私密群提问不带 "@名字" 前缀。
+//   - askBot 返回 {message,prompt,botName,botAvatar,cid,owner,imageFid}，其中
+//     prompt/cid/owner/imageFid 仅供 gateway 内部使用（prompt 交给 ai 接口、
+//     cid/owner 用于校验配置归属、imageFid 用于多模态图片识别），gateway 下发前
+//     剥离，绝不下发给客户端或他人；私密群提问不带 "@名字" 前缀。
 // 业务错误抛 std::invalid_argument(中文)，其他异常抛 std::runtime_error。
 Json::Value bots(sqlite3* db, const std::string& uid, const Json::Value& req,
                  std::vector<std::string>& recipients);

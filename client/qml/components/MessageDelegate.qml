@@ -203,8 +203,24 @@ Item {
                             Text {visible:!!root.attachment?.image;text:"查看图片";color:Theme.accent;TapHandler{onTapped:root.retrieve(true)}}
                             Text {text:"另存为";color:Theme.accent;TapHandler{onTapped:root.retrieve(false)}}
                         }
+                        TextEdit {
+                            visible: !root.hasCodeSegment
+                            Layout.fillWidth: true
+                            readOnly: true
+                            text: root.rawText
+                            textFormat: TextEdit.PlainText
+                            wrapMode: TextEdit.Wrap
+                            font.family: Theme.fontUI
+                            font.pixelSize: Theme.textBase
+                            color: Theme.textPrimary
+                            selectionColor: Theme.textSelection
+                            selectedTextColor: Theme.textPrimary
+                            selectByMouse: true
+                            selectByKeyboard: true
+                            onSelectedTextChanged: root.currentSelection = selectedText
+                        }
                         Repeater {
-                            model: root.segments
+                            model: root.hasCodeSegment ? root.segments : []
                             delegate: Loader {
                                 Layout.fillWidth: true
                                 property var segData: modelData

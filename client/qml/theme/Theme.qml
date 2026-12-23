@@ -113,7 +113,7 @@ QtObject {
 
     function providerPhoto(provider) {
         if(provider==="custom"||provider==="ark")return defaultPhoto
-        let name=["deepseek","openai","gemini","doubao"].includes(provider)?provider:"deepseek"
+        let name=["deepseek","openai","gemini","doubao","kimi","glm"].includes(provider)?provider:"deepseek"
         return Qt.resolvedUrl("../assets/people/"+name+".png").toString()
     }
     readonly property var defaultAiAvatars: ["deepseek","doubao","gemini","openai"].map(providerPhoto)

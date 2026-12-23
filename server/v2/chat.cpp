@@ -257,7 +257,7 @@ Json::Value rowToMessage(sqlite3* db, Stmt& st) {
       avatar = u.colText(1);
     }
   } else if (sender < 0) {
-    Stmt b(db, "SELECT display_name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND model NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE bid = ? AND gid = ?");
+    Stmt b(db, "SELECT display_name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND lower(model) LIKE 'kimi%' THEN 'kimi' WHEN provider='doubao' AND (lower(model) LIKE 'glm%' OR lower(model) LIKE 'chatglm%') THEN 'glm' WHEN provider='doubao' AND lower(model) NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE bid = ? AND gid = ?");
     b.bindInt64(1, -sender);
     b.bindInt64(2, target);
     if (b.step()) {

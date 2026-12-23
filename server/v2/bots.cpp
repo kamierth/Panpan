@@ -15,6 +15,7 @@
 
 #include "bots.h"
 
+#include "../ai.hpp"
 #include "accounts.h"
 #include "chat.h"
 
@@ -253,7 +254,12 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
   if (!isMember(db, gid, me)) throw std::invalid_argument("非群成员");
 
   Json::Value arr(Json::arrayValue);
-  Stmt st(db, "SELECT bid, name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND model NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek'), display_name FROM named_bots bots WHERE gid = ? ORDER BY bid");
+  Stmt st(db, "SELECT bid, name, avatar, "
+              "COALESCE((SELECT CASE WHEN provider='doubao' AND lower(model) LIKE 'kimi%' THEN 'kimi' WHEN provider='doubao' AND (lower(model) LIKE 'glm%' OR lower(model) LIKE 'chatglm%') THEN 'glm' WHEN provider='doubao' AND lower(model) NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek'), "
+              "display_name, "
+              "COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek'), "
+              "COALESCE((SELECT model FROM configs WHERE configs.cid=bots.cid),'deepseek-flash') "
+              "FROM named_bots bots WHERE gid = ? ORDER BY bid");
   st.bindInt64(1, gid);
   while (st.step()) {
     Json::Value b;
@@ -262,6 +268,9 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
     b["displayName"] = st.colText(4);
     b["avatar"] = st.colText(2);
     b["provider"] = st.colText(3);
+    const std::string rawProvider = st.colText(5);
+    const std::string rawModel = st.colText(6);
+    b["supportsVision"] = ai::supportsVision(rawProvider, rawModel);
     arr.append(std::move(b));
   }
 
@@ -532,7 +541,13 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
     cid = st.colText(3);
   }
 
-  const std::string text = req.get("text", "").asString();
+  const std::string imageFid = trim(req.get("imageFid", "").asString());
+  if (!imageFid.empty() && !isDigits(imageFid))
+    throw std::invalid_argument("图片参数格式错误");
+
+  std::string text = req.get("text", "").asString();
+  if (trim(text).empty() && !imageFid.empty())
+    text = "请查看并分析这张图片";
   const int len = utf8Len(text);
   if (len < 1 || len > kTextMaxLen)
     throw std::invalid_argument("提问内容需为 1-2000 字符");
@@ -552,6 +567,7 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
   out["botAvatar"] = avatar;
   out["cid"] = cid;                          // 内部字段：gateway 解析后剥离
   out["owner"] = std::to_string(owner);      // 内部字段：群主 uid，供 gateway 校验配置归属
+  out["imageFid"] = imageFid;                // 内部字段：gateway 解析后剥离
   return out;
 }
 
@@ -633,7 +649,7 @@ Json::Value botReply(sqlite3* db, const std::string& uid, const Json::Value& req
 
   std::string name, avatar;
   {
-    Stmt st(db, "SELECT display_name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND model NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE gid = ? AND bid = ?");
+    Stmt st(db, "SELECT display_name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND lower(model) LIKE 'kimi%' THEN 'kimi' WHEN provider='doubao' AND (lower(model) LIKE 'glm%' OR lower(model) LIKE 'chatglm%') THEN 'glm' WHEN provider='doubao' AND lower(model) NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE gid = ? AND bid = ?");
     st.bindInt64(1, gid);
     st.bindInt64(2, bid);
     if (!st.step()) throw std::invalid_argument("机器人不存在");

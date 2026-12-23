@@ -12,6 +12,10 @@ Rectangle {
 
     property var roles: []
     property bool allowAttachments: true
+    property bool allowImages: allowAttachments
+    property bool allowFiles: allowAttachments
+    property var pendingImage: null         // { fid, name } or { localUrl, name }
+    property bool targetSupportsVision: true
     property bool connected: true
     property bool aiReady: true
 
@@ -28,13 +32,14 @@ Rectangle {
         if (previousKey) drafts[previousKey] = messageInput.text
         previousKey = sessionKey
         activeRole = null
+        pendingImage = null
         mentionStartPos = -1
         mentionPopup.close()
         messageInput.text = drafts[sessionKey] || ""
         messageInput.cursorPosition = messageInput.length
     }
 
-    signal sendMessageRequested(string text, string roleId)
+    signal sendMessageRequested(string text, string roleId, var imageAttachment)
     signal manageRolesRequested()
     signal attach(bool picture)
 
@@ -97,10 +102,11 @@ Rectangle {
         if (!root.connected)
             return;
         var trimmed = messageInput.text.trim();
-        if (trimmed.length === 0 || trimmed.length > 2000)
+        if ((trimmed.length === 0 && root.pendingImage === null) || messageInput.length > 2000)
             return;
         var roleId = root.activeRole ? String(root.activeRole.id) : "";
-        root.sendMessageRequested(trimmed, roleId);
+        root.sendMessageRequested(trimmed, roleId, root.pendingImage);
+        root.pendingImage = null;
         messageInput.text = "";
         root.mentionStartPos = -1;
         mentionPopup.close();
@@ -164,21 +170,110 @@ Rectangle {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 6
-                visible: root.allowAttachments || messageInput.length>1800
+                visible: root.allowImages || root.allowFiles || messageInput.length>1800
 
                 Repeater {
-                    model: root.allowAttachments ? ["image","file"] : []
+                    model: {
+                        var btns = []
+                        if (root.allowImages) btns.push("image")
+                        if (root.allowFiles) btns.push("file")
+                        return btns
+                    }
                     ToolButton {
                         implicitWidth:32;implicitHeight:28
                         enabled:root.connected && !demoMode
                         contentItem:LucideIcon {name:modelData;iconColor:parent.hovered?Theme.accent:Theme.textSecondary}
                         background:Rectangle {radius:6;color:parent.hovered?Theme.hoverSurface:"transparent"}
-                        ToolTip.visible:hovered;ToolTip.text:index?"发送文件":"发送图片"
-                        onClicked:root.attach(index===0)
+                        ToolTip.visible:hovered;ToolTip.text:modelData==="image"?"发送图片":"发送文件"
+                        onClicked:root.attach(modelData==="image")
                     }
                 }
                 Item {Layout.fillWidth:true}
                 Text {visible:messageInput.length>1800;text:messageInput.length+" / 2000";color:Theme.textSecondary}
+            }
+            // 1.5 待发送图片附件芯片
+            Rectangle {
+                visible: root.pendingImage !== null
+                Layout.fillWidth: true
+                Layout.preferredHeight: 28
+                radius: 8
+                color: Theme.subtleSurface
+                border.width: 1
+                border.color: Theme.borderHairline
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 5
+                    spacing: 6
+                    LucideIcon {
+                        width: 13; height: 13
+                        name: "image"
+                        iconColor: Theme.textSecondary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.pendingImage ? (root.pendingImage.name || "图片") : ""
+                        elide: Text.ElideRight
+                        color: Theme.textPrimary
+                        font.family: Theme.fontUI
+                        font.pixelSize: 12
+                        textFormat: Text.PlainText
+                    }
+                    Rectangle {
+                        width: 18; height: 18
+                        radius: 4
+                        color: imgCloseArea.containsMouse ? Theme.hoverSurface : "transparent"
+                        LucideIcon {
+                            anchors.centerIn: parent
+                            width: 11; height: 11
+                            name: "close"
+                            iconColor: Theme.textSecondary
+                        }
+                        MouseArea {
+                            id: imgCloseArea
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: root.pendingImage = null
+                        }
+                    }
+                }
+            }
+            // 1.6 不支持视觉的模型提示
+            Rectangle {
+                visible: root.pendingImage !== null && !root.targetSupportsVision
+                Layout.fillWidth: true
+                Layout.preferredHeight: visionWarnRow.implicitHeight + 12
+                radius: 8
+                color: Theme.statusWarnBg
+                border.width: 1
+                border.color: Theme.statusWarnBdr
+
+                RowLayout {
+                    id: visionWarnRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    spacing: 6
+                    LucideIcon {
+                        Layout.alignment: Qt.AlignTop
+                        width: 13; height: 13
+                        name: "alert"
+                        iconColor: Theme.statusWarn
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: "当前 AI 模型不支持多模态识图，请切换到支持视觉的模型（如 Gemini、豆包或 GPT）"
+                        color: Theme.statusWarn
+                        font.family: Theme.fontUI
+                        font.pixelSize: 12
+                        textFormat: Text.PlainText
+                    }
+                }
             }
             // 2. 主编辑行（左侧内嵌 @角色名 × 芯片 + 多行自适应输入框 + 发送按钮）
             RowLayout {
@@ -347,7 +442,7 @@ Rectangle {
                 // 发送按钮
                 Rectangle {
                     id: sendBtn
-                    readonly property bool canSend: root.connected && messageInput.text.trim().length > 0
+                    readonly property bool canSend: root.connected && (messageInput.text.trim().length > 0 || root.pendingImage !== null)
                                                     && messageInput.length <= 2000
                     Layout.alignment: Qt.AlignBottom
                     Layout.preferredWidth: 70

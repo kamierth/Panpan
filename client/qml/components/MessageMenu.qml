@@ -9,7 +9,7 @@ Popup {
     id: root
     parent: Overlay.overlay
     width: 152
-    height: canAsk ? 113 : 72
+    height: 72 + ((canAsk || canAskImage) ? 41 : 0) + ((canAsk && canAskImage) ? 32 : 0)
     margins: 7
     padding: 5
     modal: false
@@ -18,10 +18,12 @@ Popup {
 
     // 当前会话是否允许向 AI 角色追问（决定“询问 AI”项是否显示）
     property bool canAsk: false
+    property bool canAskImage: false
 
     signal copyChosen()
     signal quoteChosen()
     signal askChosen()
+    signal askImageChosen()
 
     // item 局部坐标 (x, y) -> 覆盖层坐标，并夹紧避免菜单越出窗口
     function showAt(item, x, y) {
@@ -55,7 +57,7 @@ Popup {
             onTriggered: { root.quoteChosen(); root.close(); }
         }
         Rectangle {
-            visible:root.canAsk
+            visible:root.canAsk || root.canAskImage
             Layout.fillWidth: true
             Layout.preferredHeight: 1
             Layout.topMargin: 3
@@ -70,6 +72,13 @@ Popup {
             label: "询问 AI"
             accent: true
             onTriggered: { root.askChosen(); root.close(); }
+        }
+        MenuRow {
+            visible: root.canAskImage
+            icon: "image"
+            label: "让 AI 识图"
+            accent: true
+            onTriggered: { root.askImageChosen(); root.close(); }
         }
     }
 

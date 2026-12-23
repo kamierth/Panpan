@@ -52,11 +52,11 @@ Item {
             row.title=list[0].name
             row.avatarFallback=row.title.slice(0,1)
             row.avatarUrl=avatar(list[0].avatar,list[0].provider)
-            if(activeSessionId===sid)activeSession=Object.assign({},row)
+            if(activeSessionId===sid)activeSession=row
             sessions=sessions.slice()
         }
         if(sid!==activeSessionId)return
-        bots=list.map(b=>({id:b.bid,baseName:b.name,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0"}))
+        bots=list.map(b=>({id:b.bid,baseName:b.name,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0",supportsVision:b.supportsVision!==false}))
         for(let b of bots)updateFaces("-"+b.id,b.name,b.avatarUrl)
     }
     property string notice: ""
@@ -164,6 +164,7 @@ Item {
         if(activeSessionId!==sid){botMemory=null;botMemoryLoading=false}
         activeSession=x;activeSessionId=sid;activeGroupMembers=[];bots=[]
         activeMessages=inbox[sid]||[]
+        if(activeMessages.length)markVisible()
         refreshGroup()
         req("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
             for(let m of d.messages)receive(m,false)
@@ -175,16 +176,31 @@ Item {
         function onStateChanged(){s.markVisible()}
     }
     function markVisible(){
-        let x=activeSession
+        let sid=activeSessionId
+        let x=sessions.find(r=>r.sessionId===sid)
         if(!x || !activeMessages.length || Qt.application.state!==Qt.ApplicationActive)return
         let mid=activeMessages[activeMessages.length-1].msgId
-        if(Number(mid)<=Number(x.readMid||0)||x.pendingRead)return
+        if(Number(mid)<=Number(x.readMid||0)){
+            if(x.unread>0 && Number(mid)>=Number(x.lastMid||0)){
+                x.unread=0
+                activeSession=x
+                sessions=sessions.slice()
+            }
+            return
+        }
+        if(x.pendingRead)return
         x.pendingRead=true
         req("markRead",{kind:x.chatType==="group"?"group":"dm",target:x.targetId,mid:String(mid)},()=>{
-            x.pendingRead=false
-            x.readMid=mid
-            if(Number(mid)>=Number(x.lastMid||0)){x.unread=0;sessions=sessions.slice()}
-            if(activeSessionId===x.sessionId)markVisible()
+            let cur=sessions.find(r=>r.sessionId===sid)
+            if(!cur)return
+            cur.pendingRead=false
+            if(Number(mid)>Number(cur.readMid||0))cur.readMid=mid
+            if(Number(cur.readMid||0)>=Number(cur.lastMid||0)){
+                cur.unread=0
+                if(activeSessionId===sid)activeSession=cur
+                sessions=sessions.slice()
+            }
+            if(activeSessionId===sid)markVisible()
         })
     }
     function receive(m,push){
@@ -232,8 +248,11 @@ Item {
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&push)aiThinking=false
     }
-    function sendMessage(text,id){
+    function sendMessage(text,id,imageFid){
         if(!activeSession)return
+        text=text||""
+        imageFid=imageFid||""
+        if(!text.trim() && !imageFid)return
         let target=activeSession.targetId
         if(activeSession.privateAI){
             if(!bots.length){notice="AI 加载中";return}
@@ -241,7 +260,9 @@ Item {
         }
         if(id){
             aiThinkingRole=bots.find(b=>b.id===id)?.name||"AI";aiThinking=true;expiry.restart()
-            req("askBot",{gid:target,bid:id,text})
+            let args={gid:target,bid:id,text}
+            if(imageFid)args.imageFid=String(imageFid)
+            req("askBot",args)
         }else req("send",{target,kind:activeSession.chatType==="group"?"group":"dm",text})
     }
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
@@ -249,17 +270,27 @@ Item {
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
         configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};pending={};aiThinking=false;transfer="";botMemory=null;botMemoryLoading=false
     }
-    function logout(){reset();wire.close();retry.restart()}
-    Timer{id:retry;interval:1200;onTriggered:if(!demoMode&&!wire.connected)wire.open()}
+    function logout(){reset();wire.close()}
+    Timer {
+        id: retry
+        interval: 2000
+        repeat: true
+        running: !demoMode && !wire.connected
+        onTriggered: wire.open()
+    }
     Timer{id:expiry;interval:125000;onTriggered:s.aiThinking=false}
     Component.onCompleted:if(!demoMode)wire.open()
     Connections {
         target:wire
         function onConnectedChanged(){
             if(wire.connected){s.notice="";s.transfer=""}
-            else if(!demoMode){s.reset();s.notice="已断开，请重新登录";retry.restart()}
+            else if(!demoMode){
+                let wasAuthenticated=s.authenticated
+                s.reset()
+                s.notice=wasAuthenticated?"已断开，请重新登录":""
+            }
         }
-        function onProblem(text){s.notice=text;s.transfer="";retry.restart()}
+        function onProblem(text){s.notice=text;s.transfer=""}
         function onProgress(text){s.transfer=text}
         function onFrame(msg){
             if(msg.type==="profileChanged"){s.profileChanged(msg.user);return}
@@ -279,7 +310,10 @@ Item {
             if(msg.type==="message"){s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
             if(msg.op==="testConfig"&&cb){cb(msg.type==="error"?msg.message:"");return}
-            if(msg.type==="error"){s.notice=msg.message;s.aiThinking=false;return}
+            if(msg.type==="error"){
+                if(msg.op==="markRead")for(let row of s.sessions)row.pendingRead=false
+                s.notice=msg.message;s.aiThinking=false;return
+            }
             if(cb)cb(msg.data)
         }
     }

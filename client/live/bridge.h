@@ -52,6 +52,7 @@ signals:
     void problem(QString text);       // 错误/异常，中文可显示
     void progress(QString text);      // 进度提示
     void previewReady(QUrl url);      // 预览图片已就绪（本地临时文件）
+    void fileUploaded(QString fid, QString name, bool image, QString kind, QString target);
 
 private slots:
     void onConnected();
@@ -64,10 +65,11 @@ private:
 
     struct FileJob
     {
-        FileJobKind kind = FileJobKind::Upload;
+        FileJobKind jobType = FileJobKind::Upload;
 
         // upload
         QString target;
+        QString kind;         // 目标类型："dm" 或 "group"
         QString name;
         bool image = false;
         QByteArray data;      // 待上传完整内容（≤8 MiB）

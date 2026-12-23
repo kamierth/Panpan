@@ -166,6 +166,41 @@ std::string base64Decode(const std::string& s) {
   return out;
 }
 
+// 标准 base64 编码（用于把图片原始字节打包为 data URL）。
+std::string base64Encode(const std::string& in) {
+  static const char* kTbl =
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const std::size_t n = in.size();
+  std::string out;
+  out.reserve((n + 2) / 3 * 4);
+  std::size_t i = 0;
+  while (i + 2 < n) {
+    const std::uint32_t v = (static_cast<std::uint32_t>(static_cast<unsigned char>(in[i])) << 16) |
+                            (static_cast<std::uint32_t>(static_cast<unsigned char>(in[i + 1])) << 8) |
+                            static_cast<std::uint32_t>(static_cast<unsigned char>(in[i + 2]));
+    out.push_back(kTbl[(v >> 18) & 0x3F]);
+    out.push_back(kTbl[(v >> 12) & 0x3F]);
+    out.push_back(kTbl[(v >> 6) & 0x3F]);
+    out.push_back(kTbl[v & 0x3F]);
+    i += 3;
+  }
+  if (i + 1 == n) {
+    const std::uint32_t v = static_cast<std::uint32_t>(static_cast<unsigned char>(in[i])) << 16;
+    out.push_back(kTbl[(v >> 18) & 0x3F]);
+    out.push_back(kTbl[(v >> 12) & 0x3F]);
+    out.push_back('=');
+    out.push_back('=');
+  } else if (i + 2 == n) {
+    const std::uint32_t v = (static_cast<std::uint32_t>(static_cast<unsigned char>(in[i])) << 16) |
+                            (static_cast<std::uint32_t>(static_cast<unsigned char>(in[i + 1])) << 8);
+    out.push_back(kTbl[(v >> 18) & 0x3F]);
+    out.push_back(kTbl[(v >> 12) & 0x3F]);
+    out.push_back(kTbl[(v >> 6) & 0x3F]);
+    out.push_back('=');
+  }
+  return out;
+}
+
 // ---------- SQLite 工具 ----------
 
 struct Stmt {
@@ -329,7 +364,8 @@ Json::Value opBegin(sqlite3* db, const std::string& uid, const Json::Value& req)
       throw std::invalid_argument("非群成员，无法发送文件");
     Stmt ai(db, "SELECT 1 FROM groups WHERE gid=? AND private_ai=1");
     ai.bindInt64(1, target);
-    if (ai.step()) throw std::invalid_argument("AI 私聊暂不支持图片和文件");
+    if (ai.step() && !image)
+      throw std::invalid_argument("AI 私聊暂不支持发送非图片文件");
   }
 
   cleanupExpired(db);
@@ -561,6 +597,57 @@ void attachFiles(sqlite3* db, Json::Value& messages) {
     file["image"] = st.colInt64(3) != 0;
     m["file"] = file;
   }
+}
+
+std::string readGroupImageDataUrl(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 fid) {
+  // 校验：图片存在、归属该群、已完成上传、且标记为图片。
+  std::int64_t size = 0;
+  {
+    Stmt st(db,
+            "SELECT size FROM files "
+            "WHERE fid = ? AND kind = 'group' AND target = ? AND state = 1 AND image = 1");
+    st.bindInt64(1, fid);
+    st.bindInt64(2, gid);
+    if (!st.step())
+      throw std::invalid_argument("图片不存在或无权访问该图片");
+    size = st.colInt64(0);
+  }
+
+  // 读取全部分块（idx 升序），解码拼接为原始字节，并校验总长。
+  std::string raw;
+  raw.reserve(static_cast<std::size_t>(size));
+  {
+    Stmt st(db, "SELECT chunk FROM file_parts WHERE fid = ? ORDER BY idx ASC");
+    st.bindInt64(1, fid);
+    while (st.step()) raw += base64Decode(st.colText(0));
+  }
+  if (static_cast<std::int64_t>(raw.size()) != size)
+    throw std::invalid_argument("图片不存在或无权访问该图片");
+
+  // 按魔数识别 MIME 类型。
+  const auto byteAt = [&raw](std::size_t i) {
+    return i < raw.size() ? static_cast<unsigned char>(raw[i]) : 0u;
+  };
+  std::string mime;
+  if (raw.size() >= 3 && byteAt(0) == 0xFF && byteAt(1) == 0xD8 && byteAt(2) == 0xFF) {
+    mime = "image/jpeg";
+  } else if (raw.size() >= 8 && byteAt(0) == 0x89 && byteAt(1) == 0x50 &&
+             byteAt(2) == 0x4E && byteAt(3) == 0x47 && byteAt(4) == 0x0D &&
+             byteAt(5) == 0x0A && byteAt(6) == 0x1A && byteAt(7) == 0x0A) {
+    mime = "image/png";
+  } else if (raw.size() >= 4 && byteAt(0) == 0x47 && byteAt(1) == 0x49 &&
+             byteAt(2) == 0x46 && byteAt(3) == 0x38) {
+    mime = "image/gif";
+  } else if (raw.size() >= 12 && byteAt(0) == 'R' && byteAt(1) == 'I' &&
+             byteAt(2) == 'F' && byteAt(3) == 'F' &&
+             byteAt(8) == 'W' && byteAt(9) == 'E' && byteAt(10) == 'B' &&
+             byteAt(11) == 'P') {
+    mime = "image/webp";
+  } else {
+    throw std::invalid_argument("不支持的图片格式，请使用 JPEG、PNG、WebP 或 GIF");
+  }
+
+  return "data:" + mime + ";base64," + base64Encode(raw);
 }
 
 }  // namespace relay

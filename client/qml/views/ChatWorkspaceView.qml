@@ -20,14 +20,19 @@ Rectangle {
     readonly property var arkNames:["豆包 Seed 2.1 Lite","Kimi K3.1 Pro","GLM 5.3 Flash"]
     readonly property bool customProvider:provider.currentIndex===4
     function previewProvider(c){
-        return c?.provider==="doubao"&&!c.model.startsWith("doubao-")?"ark":c?.provider
+        if(c?.provider!=="doubao")return c?.provider
+        let m=String(c.model||"").toLowerCase()
+        if(m.startsWith("kimi"))return "kimi"
+        if(m.startsWith("glm")||m.startsWith("chatglm"))return "glm"
+        if(!m.startsWith("doubao-"))return "ark"
+        return "doubao"
     }
     function selectArk(index){
         if(index<0||index>=arkIds.length){modelId.clear();modelId.forceActiveFocus();return}
         if(!cfgName.text.trim() || arkNames.includes(cfgName.text))cfgName.text=arkNames[index]
         modelId.text=arkIds[index]
     }
-    readonly property var efforts:provider.currentIndex===0?["default","none","low","high","max"]:["default","low","medium","high"]
+    readonly property var efforts:provider.currentIndex===0?["default","low","high","max"]:provider.currentIndex===3?["default","high"]:["default","low","medium","high"]
     function fillPreset(){
         let i=provider.currentIndex
         baseField.clear()
@@ -40,7 +45,12 @@ Rectangle {
         let c=savedConfigs[i-1]
         provider.currentIndex=c?providers.indexOf(c.provider):0
         fillPreset()
-        if(c){baseField.text=c.baseUrl||"";cfgName.text=c.name;modelId.text=c.model;effort.currentIndex=Math.max(0,efforts.indexOf(c.effort))}
+        if(c){
+            baseField.text=c.baseUrl||""
+            cfgName.text=c.name
+            modelId.text=c.model
+            effort.currentIndex=c.effort==="none"?0:Math.max(0,efforts.indexOf(c.effort))
+        }
     }
     function openConfigs(resume=false){
         resumeCreation=resume;panel="configs";fillConfig(0)
@@ -57,7 +67,7 @@ Rectangle {
         let base=customProvider?baseField.text.trim().replace(/\/+$/,"").replace(/\/chat\/completions$/,""):""
         if(customProvider&&!base.startsWith("https://")){warning="请输入 HTTPS 接口地址";return}
         if(c&&(c.provider!==providers[provider.currentIndex]||(c.baseUrl||"")!==base)&&!secret.text.trim()){warning="更换服务商或地址需要重新填写密钥";return}
-        let args={baseUrl:base,name:cfgName.text.trim(),model:modelId.text.trim(),provider:providers[provider.currentIndex],key:secret.text.trim(),effort:provider.currentIndex>=3?"default":efforts[effort.currentIndex]}
+        let args={baseUrl:base,name:cfgName.text.trim(),model:modelId.text.trim(),provider:providers[provider.currentIndex],key:secret.text.trim(),effort:provider.currentIndex>=4?"default":efforts[effort.currentIndex]}
         if(c)args.cid=c.cid
         if(testOnly){
             if(!wire.connected){warning="服务未连接";return}
@@ -88,6 +98,8 @@ Rectangle {
     property string warning: ""
     property string selectedText: ""
     property string selectedAuthor: ""
+    property var selectedAttachment: null
+    property var pendingImageAsk: null
     signal openRoleManagerRequested(string roleId)
     signal openSettingsRequested()
     color: Theme.contentSurface
@@ -281,8 +293,52 @@ Rectangle {
                         TapHandler {onTapped:root.editProfile()} }
                     ColumnLayout {
                         spacing:2;Layout.fillWidth:true
-                        LabelText {text:store.currentUserName;Layout.fillWidth:true;font.weight:Font.DemiBold}
-                        TapHandler {onTapped:root.editProfile()}
+                        RowLayout {
+                            Layout.fillWidth:true;spacing:6
+                            LabelText {
+                                text:store.currentUserName
+                                Layout.fillWidth:true
+                                font.weight:Font.DemiBold
+                                elide:Text.ElideRight
+                                TapHandler {onTapped:root.editProfile()}
+                            }
+                            Rectangle {
+                                id:connPill
+                                visible:!demoMode
+                                readonly property bool ok:wire.connected
+                                implicitWidth:connRow.implicitWidth+10
+                                implicitHeight:18
+                                radius:9
+                                Layout.alignment:Qt.AlignVCenter
+                                color:ok?(Theme.darkMode?"#142E22":"#ECFDF5"):Theme.statusDangerBg
+                                border.width:1
+                                border.color:ok?(Theme.darkMode?"#1F513A":"#A7F3D0"):Theme.statusDangerBdr
+                                RowLayout {
+                                    id:connRow
+                                    anchors.centerIn:parent
+                                    spacing:4
+                                    Rectangle {
+                                        width:6;height:6;radius:3
+                                        color:connPill.ok?"#22C55E":Theme.statusDanger
+                                    }
+                                    Text {
+                                        text:connPill.ok?"在线":"已断开"
+                                        color:connPill.ok?(Theme.darkMode?"#4ADE80":"#15803D"):Theme.statusDanger
+                                        font.family:Theme.fontUI
+                                        font.pixelSize:10
+                                        font.weight:Font.Medium
+                                    }
+                                }
+                                ToolTip.visible:connHover.hovered
+                                ToolTip.text:connPill.ok?"已连接到服务端":"连接已断开，点击重连"
+                                ToolTip.delay:300
+                                HoverHandler {id:connHover;cursorShape:connPill.ok?Qt.ArrowCursor:Qt.PointingHandCursor}
+                                TapHandler {
+                                    enabled:!connPill.ok
+                                    onTapped:wire.open()
+                                }
+                            }
+                        }
                     }
 
                     Tool {glyph:"settings";hint:"设置";onClicked:root.openSettingsRequested()}
@@ -311,9 +367,41 @@ Rectangle {
             ListView {
                 id:timeline
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;topMargin:12;bottomMargin:12
+                cacheBuffer:1600
+                boundsBehavior:Flickable.StopAtBounds
+                maximumFlickVelocity:6000
+                flickDeceleration:3200
+                property real wheelTargetY:0
+                function jumpToEnd(){wheelAnim.stop();positionViewAtEnd()}
+                NumberAnimation {
+                    id:wheelAnim
+                    target:timeline
+                    property:"contentY"
+                    duration:120
+                    easing.type:Easing.OutCubic
+                }
+                WheelHandler {
+                    acceptedDevices:PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel:event=>{
+                        let minY=timeline.originY-timeline.topMargin
+                        let maxY=Math.max(minY,timeline.originY+timeline.contentHeight+timeline.bottomMargin-timeline.height)
+                        if(event.pixelDelta.y!==0){
+                            wheelAnim.stop()
+                            timeline.contentY=Math.max(minY,Math.min(maxY,timeline.contentY-event.pixelDelta.y*1.35))
+                        }else if(event.angleDelta.y!==0){
+                            let base=wheelAnim.running?timeline.wheelTargetY:timeline.contentY
+                            let step=-(event.angleDelta.y/120.0)*130
+                            timeline.wheelTargetY=Math.max(minY,Math.min(maxY,base+step))
+                            wheelAnim.from=timeline.contentY
+                            wheelAnim.to=timeline.wheelTargetY
+                            wheelAnim.restart()
+                        }
+                        event.accepted=true
+                    }
+                }
                 model:store.activeMessages
-                onModelChanged:Qt.callLater(positionViewAtEnd)
-                onHeightChanged:Qt.callLater(positionViewAtEnd)
+                onModelChanged:Qt.callLater(timeline.jumpToEnd)
+                onHeightChanged:Qt.callLater(()=>{if(timeline.atYEnd)timeline.jumpToEnd()})
                 ScrollBar.vertical:ScrollBar {}
                 delegate:Item {
                     id:line
@@ -331,7 +419,7 @@ Rectangle {
                         groupedWithPrev:modelData.groupedWithPrev;groupedWithNext:modelData.groupedWithNext
                         onCopyRequested:txt=>backend.copyToClipboard(txt)
                         onContextMenuRequested:(x,y,raw,selection,author)=>{
-                            root.selectedText=selection||raw;root.selectedAuthor=author;actions.showAt(Overlay.overlay,x,y)
+                            root.selectedText=selection||raw;root.selectedAuthor=author;root.selectedAttachment=modelData.file||null;actions.showAt(Overlay.overlay,x,y)
                         }
                     }
                 }
@@ -339,11 +427,34 @@ Rectangle {
             }
             LabelText {visible:store.aiThinking;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
-                id:composer;allowAttachments:!root.privateAI;visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || wire.connected)
+                id:composer
+                allowImages:true;allowFiles:!root.privateAI
+                targetSupportsVision: root.privateAI
+                                      ? (root.botList.length > 0 ? root.botList[0].supportsVision !== false : true)
+                                      : (composer.activeRole ? composer.activeRole.supportsVision !== false : true)
+                visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || wire.connected)
                 onAttach:picture=>root.pick(picture?"picture":"file")
                 sessionKey:store.currentUserId+"/"+store.activeSessionId
                 onManageRolesRequested:root.details()
-                onSendMessageRequested:(txt,role)=>{store.sendMessage(txt,role);Qt.callLater(timeline.positionViewAtEnd)}
+                onSendMessageRequested:(txt,role,imgAtt)=>{
+                    if(imgAtt){
+                        if(!composer.targetSupportsVision){
+                            root.warning="当前 AI 模型不支持多模态识图，请切换到支持视觉的模型（如 Gemini、豆包或 GPT）"
+                            return
+                        }
+                        if(imgAtt.fid){
+                            store.sendMessage(txt,role,imgAtt.fid)
+                            Qt.callLater(timeline.jumpToEnd)
+                        }else if(imgAtt.localUrl){
+                            if(!current)return
+                            root.pendingImageAsk={text:txt,roleId:role,kind:"group",target:current.targetId,name:imgAtt.name}
+                            wire.upload(imgAtt.localUrl,"group",current.targetId,true)
+                        }
+                    }else{
+                        store.sendMessage(txt,role,"")
+                        Qt.callLater(timeline.jumpToEnd)
+                    }
+                }
             }
         }
     }
@@ -419,9 +530,19 @@ Rectangle {
     MessageMenu {
         id:actions
         canAsk:!root.privateAI && root.botList.length>0
+        canAskImage:!root.privateAI && root.botList.length>0 && !!(root.selectedAttachment && root.selectedAttachment.image && root.selectedAttachment.fid)
         onCopyChosen:backend.copyToClipboard(root.selectedText)
         onQuoteChosen:composer.insertQuote(root.selectedAuthor,root.selectedText)
         onAskChosen:composer.insertAiFollowup(root.selectedText)
+        onAskImageChosen:{
+            if(!root.selectedAttachment)return
+            composer.pendingImage={fid:root.selectedAttachment.fid,name:root.selectedAttachment.name}
+            if(!composer.activeRole && root.botList.length>0){
+                let chosen=root.botList.find(b=>b.supportsVision===true)||root.botList[0]
+                composer.setTargetRole(chosen)
+            }
+            composer.focusInput()
+        }
     }
     property bool numberQuery: /^[0-9]+$/.test(search.text.trim())
     property var botList: !root.group?[]:demoMode?backend.roles.map((r,i)=>Object.assign({},r,{name:r.name+" #"+(i+1),isBot:true,avatarUrl:Theme.aiAvatarForRole(r.id)})):store.bots
@@ -469,7 +590,7 @@ Rectangle {
         else store.req("join",{gid:id},d=>store.add(d.group,true))
     }
     function pick(kind){
-        if(privateAI && (kind==="picture" || kind==="file"))return
+        if(privateAI && kind==="file")return
         if(demoMode && (kind==="picture"||kind==="file")){warning="登录后即可发送附件";return}
         pickerType=kind
         picker.nameFilters=kind==="file"?["全部文件 (*)"]:["图片 (*.png *.jpg *.jpeg *.webp)"]
@@ -478,12 +599,21 @@ Rectangle {
     Connections {
         target:demoMode?null:wire
         function onPreviewReady(url){imageView.source=url;lightbox.open()}
+        function onFileUploaded(fid,name,image,kind,target){
+            if(root.pendingImageAsk && image && kind===root.pendingImageAsk.kind && target===root.pendingImageAsk.target){
+                let p=root.pendingImageAsk
+                root.pendingImageAsk=null
+                store.sendMessage(p.text,p.roleId,fid)
+                Qt.callLater(timeline.jumpToEnd)
+            }
+        }
     }
     Connections {
         target:demoMode?null:store
         function onUpdatedProfile(u){if(root.person?.userId===u.userId)root.person=u}
         function onContact(person){root.openPerson(person,"")}
         function onEntered(){root.panel="";search.clear()}
+        function onActiveSessionIdChanged(){root.pendingImageAsk=null}
         function onBotsChanged(){
             if(root.person?.isBot && root.panel==="person"){
                 let updated=store.bots.find(b=>b.id===root.person.id)
@@ -491,7 +621,7 @@ Rectangle {
             }
             if(composer.activeRole)composer.activeRole=store.bots.find(b=>b.id===composer.activeRole.id)||null
         }
-        function onAuthenticatedChanged(){creationMenu.close();sessionMenu.close();removal.close();newTopicConfirm.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null;root.memoryExpanded=false;root.memoryClearConfirm=false;root.editingGroupName=false}
+        function onAuthenticatedChanged(){creationMenu.close();sessionMenu.close();removal.close();newTopicConfirm.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null;root.memoryExpanded=false;root.memoryClearConfirm=false;root.editingGroupName=false;root.pendingImageAsk=null}
     }
     Files.FileDialog {
         id:picker
@@ -518,6 +648,12 @@ Rectangle {
                 let src=wire.avatar(selectedFile)
                 if(src){if(pickerType==="me")draftAvatar=src;else botAvatar=src}
                 else warning="请重新选择有效图片"
+            }else if(pickerType==="picture" && current && !demoMode && (root.privateAI || composer.activeRole !== null)){
+                let raw=selectedFile.toString()
+                let slash=raw.lastIndexOf("/")
+                let fname=raw.slice(slash+1)
+                try{fname=decodeURIComponent(fname)}catch(e){}
+                composer.pendingImage={localUrl:selectedFile,name:fname}
             }else if(current && !privateAI)wire.upload(selectedFile,root.group?"group":"dm",current.targetId,pickerType==="picture")
         }
     }
@@ -623,8 +759,8 @@ Rectangle {
                                 }
                             }
                         }
-                        LabelText {visible:provider.currentIndex<3;text:"回答模式"}
-                        Choice {id:effort;visible:provider.currentIndex<3;Layout.fillWidth:true;model:provider.currentIndex===3?["模型默认"]:provider.currentIndex===0?["模型默认","直接回答","轻度思考","深度思考","最高强度思考"]:["模型默认","轻度思考","中等思考","深度思考"]}
+                        LabelText {visible:provider.currentIndex<4;text:"回答模式"}
+                        Choice {id:effort;visible:provider.currentIndex<4;Layout.fillWidth:true;model:provider.currentIndex===3?["快速模式（默认）","开启思考"]:provider.currentIndex===0?["快速模式（默认）","轻度思考","深度思考","最高强度思考"]:["快速模式（默认）","轻度思考","中等思考","深度思考"]}
                         Field {id:secret;onTextChanged:root.testResult="";echoMode:TextInput.Password;placeholderText:saved.currentIndex>0?"API Key（留空则保留）":"API Key";selectByMouse:true}
                         LabelText {text:"测试会调用一次模型，可能产生费用。群成员使用该 AI 时，调用费用由配置所有者承担。";Layout.fillWidth:true;wrapMode:Text.Wrap;font.pixelSize:12;color:Theme.textSecondary}
                         LabelText {visible:!!root.testResult;text:root.testResult;color:root.testPassed?Theme.accent:Theme.statusDanger;Layout.fillWidth:true;wrapMode:Text.Wrap}

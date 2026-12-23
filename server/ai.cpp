@@ -15,6 +15,8 @@
 
 #include <json/json.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -48,6 +50,36 @@ void validateBase(const std::string& provider, const std::string& base) {
   if (provider!="custom" || base.size()>400 || !std::regex_match(base,pattern))
     throw std::invalid_argument("请填写 HTTPS 公网域名和 API 基础路径，不含参数或末尾斜杠");
 }
+
+bool supportsVision(const std::string& provider, const std::string& model) {
+  auto lower = [](const std::string& s) {
+    std::string r = s;
+    std::transform(r.begin(), r.end(), r.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return r;
+  };
+  const std::string p = lower(provider);
+  const std::string m = lower(model);
+
+  if (p == "deepseek") {
+    // 实测：deepseek-flash（默认）原生支持 image_url（prompt_tokens 含图像 token，红/蓝 64x64 均准确识别）；
+    // deepseek-v4-pro 及历史纯文本模型会丢弃图像（prompt_tokens 仅文本）。
+    if (m.empty() || m == "deepseek-flash" || m == "deepseek-v4-flash") return true;
+    return false;
+  }
+  if (p == "gemini" || p == "doubao" || p == "custom") return true;
+  if (p == "openai") {
+    if (m.empty()) return true;
+    static const char* kTokens[] = {
+        "gpt-4o", "gpt-4.1", "gpt-5", "o1", "o3", "o4", "vision", "gpt-4-turbo"};
+    for (const char* t : kTokens) {
+      if (m.find(t) != std::string::npos) return true;
+    }
+    return false;
+  }
+  return false;
+}
+
 namespace {
 // Pin one public address for this request, without following redirects or proxies.
 std::string resolvePublic(const std::string& base) {
@@ -176,14 +208,21 @@ char** childEnviron() {
 }
 
 // 根据 provider + effort 在请求体中写入思考/推理强度相关字段。
-//   effort 取值 default/none/low/medium/high/max：
-//     default —— 不写任何字段；
-//     deepseek.none —— thinking disabled（关闭思考）；
-//     deepseek.其他 —— 启用 thinking 并携带 reasoning_effort；
-//     openai/gemini —— 仅写 reasoning_effort（none/default 不写，max 归一到 high）。
+// 聊天软件默认使用快速模式（effort 为空、"default" 或 "none"）：
+//   deepseek —— 关闭 thinking；
+//   doubao（火山方舟：豆包/Kimi/GLM）—— 关闭 thinking；
+//   gemini —— reasoning_effort = "low"（Flash/Pro 均安全且明显更快）；
+//   openai —— 仅对 gpt-5 / o1 / o3 / o4 推理模型设 reasoning_effort = "low"；
+//   custom —— 若指向火山方舟端点则关闭 thinking，其余未知端点保持兼容不强行传参。
 void applyEffort(Json::Value& root, const Config& cfg) {
-  if (cfg.effort.empty() || cfg.effort == "default") return;
-  const std::string& e = cfg.effort;
+  auto lower = [](const std::string& s) {
+    std::string r = s;
+    std::transform(r.begin(), r.end(), r.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return r;
+  };
+  const std::string e = (cfg.effort.empty() || cfg.effort == "default") ? "none" : cfg.effort;
+  const std::string m = lower(cfg.model);
 
   if (cfg.provider == "deepseek") {
     Json::Value thinking(Json::objectValue);
@@ -194,10 +233,27 @@ void applyEffort(Json::Value& root, const Config& cfg) {
       root["reasoning_effort"] = e;
     }
     root["thinking"] = std::move(thinking);
-  } else {
-    // openai / gemini
-    if (e == "none") return;
-    root["reasoning_effort"] = (e == "max") ? "high" : e;
+  } else if (cfg.provider == "doubao") {
+    Json::Value thinking(Json::objectValue);
+    thinking["type"] = (e == "none") ? "disabled" : "enabled";
+    root["thinking"] = std::move(thinking);
+  } else if (cfg.provider == "gemini") {
+    root["reasoning_effort"] = (e == "none") ? "low" : ((e == "max") ? "high" : e);
+  } else if (cfg.provider == "openai") {
+    if (e == "none") {
+      if (m.rfind("gpt-5", 0) == 0 || m.rfind("o1", 0) == 0 ||
+          m.rfind("o3", 0) == 0 || m.rfind("o4", 0) == 0) {
+        root["reasoning_effort"] = "low";
+      }
+    } else {
+      root["reasoning_effort"] = (e == "max") ? "high" : e;
+    }
+  } else if (cfg.provider == "custom") {
+    if (cfg.baseUrl == "https://ark.cn-beijing.volces.com/api/v3" && e == "none") {
+      Json::Value thinking(Json::objectValue);
+      thinking["type"] = "disabled";
+      root["thinking"] = std::move(thinking);
+    }
   }
 }
 
@@ -210,7 +266,24 @@ std::string buildBody(const Config& cfg, const std::vector<Message>& msgs) {
   for (const Message& m : msgs) {
     Json::Value item(Json::objectValue);
     item["role"] = m.role;
-    item["content"] = m.content;
+    if (m.imageDataUrls.empty()) {
+      item["content"] = m.content;
+    } else {
+      Json::Value content(Json::arrayValue);
+      Json::Value text(Json::objectValue);
+      text["type"] = "text";
+      text["text"] = m.content;
+      content.append(std::move(text));
+      for (const std::string& url : m.imageDataUrls) {
+        Json::Value img(Json::objectValue);
+        img["type"] = "image_url";
+        Json::Value inner(Json::objectValue);
+        inner["url"] = url;
+        img["image_url"] = std::move(inner);
+        content.append(std::move(img));
+      }
+      item["content"] = std::move(content);
+    }
     messages.append(std::move(item));
   }
   root["messages"] = std::move(messages);
@@ -226,6 +299,23 @@ std::string buildBody(const Config& cfg, const std::vector<Message>& msgs) {
   builder["indentation"] = "";
   builder["commentStyle"] = "None";
   return Json::writeString(builder, root);
+}
+
+// 判断响应正文是否携带“不支持图片/多模态”类错误（用于给出友好中文提示）。
+bool isVisionUnsupportedError(const std::string& body) {
+  std::string b = body;
+  std::transform(b.begin(), b.end(), b.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  static const char* kPhrases[] = {
+      "image_url",               "vision",
+      "multimodal",              "does not support image",
+      "not support image",       "invalid content type",
+      "unknown variant",         "images are not supported",
+      "unsupported content"};
+  for (const char* ph : kPhrases) {
+    if (b.find(ph) != std::string::npos) return true;
+  }
+  return false;
 }
 
 std::pair<bool, std::string> parseResponse(const std::string& body) {
@@ -270,6 +360,11 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
 
   Config resolved = cfg;
   if (resolved.model.empty()) resolved.model = defaultModel(resolved.provider);
+
+  bool hasImages = false;
+  for (const Message& m : msgs) {
+    if (!m.imageDataUrls.empty()) { hasImages = true; break; }
+  }
 
   std::string body = buildBody(resolved, msgs);
   std::string header = "Authorization: Bearer ";
@@ -361,13 +456,24 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
   std::string hdrArg = "@/proc/self/fd/" + std::to_string(hdr[0]);
   std::string bodArg = "@/proc/self/fd/" + std::to_string(bodyReadFd);
 
-  std::vector<std::string> argStore = {
-      "curl", "-q", "-sSf", "-m", std::to_string(kTimeoutSec),
-      "--connect-timeout", std::to_string(kConnectTimeoutSec),
-      "-H", "Content-Type: application/json",
-      "-H", hdrArg,
-      "--data-binary", bodArg,
-      endpoint};
+  std::vector<std::string> argStore;
+  argStore.reserve(18);
+  argStore.push_back("curl");
+  argStore.push_back("-q");
+  // 去掉 -f：让 curl 输出 HTTP 错误 JSON 体，便于 isVisionUnsupportedError 识别；
+  // 错误正文只会被解析成友好中文提示，绝不回传原始内容。
+  argStore.push_back("-sS");
+  argStore.push_back("-m");
+  argStore.push_back(std::to_string(kTimeoutSec));
+  argStore.push_back("--connect-timeout");
+  argStore.push_back(std::to_string(kConnectTimeoutSec));
+  argStore.push_back("-H");
+  argStore.push_back("Content-Type: application/json");
+  argStore.push_back("-H");
+  argStore.push_back(hdrArg);
+  argStore.push_back("--data-binary");
+  argStore.push_back(bodArg);
+  argStore.push_back(endpoint);
   if (!pinned.empty())
     argStore.insert(argStore.begin()+2,{"--globoff","--noproxy","*","--resolve",pinned,"--proto","=https"});
   std::vector<char*> argv;
@@ -395,30 +501,40 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
 
   // 读取响应，限制大小。
   std::string response;
+  bool overLimit = false;
+
   char buf[8192];
   for (;;) {
     ssize_t n = ::read(out[0], buf, sizeof(buf));
     if (n > 0) {
       response.append(buf, static_cast<std::size_t>(n));
-      if (response.size() > kMaxOutput) {
-        ::kill(pid, SIGKILL);
-        ::close(out[0]);
-        out[0] = -1;
-        int status = 0;
-        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-        return {false, "AI 返回内容过长，请稍后重试。"};
-      }
+      if (response.size() > kMaxOutput) { overLimit = true; break; }
       continue;
     }
     if (n == 0) break;            // EOF
     if (errno == EINTR) continue; // 被信号打断
     break;                        // 读错误
   }
+
+  if (overLimit) {
+    ::kill(pid, SIGKILL);
+    ::close(out[0]);
+    out[0] = -1;
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return {false, "AI 返回内容过长，请稍后重试。"};
+  }
+
   ::close(out[0]);
   out[0] = -1;
 
   int status = 0;
   while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+
+  // 服务商返回的 HTTP 错误正文（JSON）先识别视觉不支持，其余由 parseResponse
+  // 映射为安全中文提示，绝不回传原始内容/密钥。
+  if (hasImages && isVisionUnsupportedError(response))
+    return {false, "当前模型不支持多模态图片识别，请切换到支持视觉的模型（如 Gemini、豆包或 GPT）"};
 
   if (WIFEXITED(status)) {
     int code = WEXITSTATUS(status);
