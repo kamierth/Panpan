@@ -1,6 +1,6 @@
 #pragma once
 
-// RelayChat V2 账号聊天传输层（独立于现有 /ws UI，不接入 UI、不改 CMake）。
+// RelayChat V2 账号聊天传输层。
 // 依赖：Qt 6.12 模块 Core + Network（WebSockets）。QWebSocket 连接 ws://127.0.0.1:8090/v2/ws。
 // 本层只负责「协议帧 <-> 类型化信号」，不保存密码、不落盘任何会话状态。
 

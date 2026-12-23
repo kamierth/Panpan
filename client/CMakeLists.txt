@@ -13,24 +13,12 @@ qt_standard_project_setup()
 qt_add_executable(RelayChat WIN32
     main.cpp
     live/bridge.cpp live/bridge.h
-    chatclient.h
-    chatclient.cpp
-    messagemodel.h
-    messagemodel.cpp
     window/framelesshelper.h
     window/framelesshelper.cpp
     mock/previewmessagemodel.h
     mock/previewmessagemodel.cpp
     mock/mockchatbackend.h
     mock/mockchatbackend.cpp
-)
-
-# 保留原有 QML 资源以便随时对照或兼容旧探针，不删除原有业务文件
-qt_add_resources(RelayChat "qml"
-    PREFIX "/"
-    FILES
-        Main.qml
-        RoleEditor.qml
 )
 
 # 新版模块化 Fluent & Craft 无边框 UI 资源树
@@ -83,12 +71,3 @@ set_target_properties(RelayChat PROPERTIES
     OUTPUT_NAME Panpan
     WIN32_EXECUTABLE TRUE
 )
-
-option(RELAY_QA "Build the offscreen Web/Qt interoperability probe" OFF)
-if(RELAY_QA)
-    qt_add_executable(RelayProbe ../qa/qt_probe.cpp chatclient.cpp messagemodel.cpp)
-    target_include_directories(RelayProbe PRIVATE .)
-    qt_add_resources(RelayProbe "probe" PREFIX "/" FILES Main.qml RoleEditor.qml)
-    target_link_libraries(RelayProbe PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::WebSockets)
-endif()
-

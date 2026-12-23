@@ -38,7 +38,7 @@ public:
     QString userName() const { return m_userName; }
     QString currentRoom() const { return m_currentRoom; }
     QString roomTopic() const { return m_roomTopic; }
-    QString serverEndpoint() const { return QStringLiteral("ws://127.0.0.1:8090/ws"); }
+    QString serverEndpoint() const { return QStringLiteral("ws://127.0.0.1:8090/v2/ws"); }
     QString errorMessage() const { return m_errorMessage; }
     QVariantList onlineUsers() const { return m_onlineUsers; }
     QVariantList recentRooms() const { return m_recentRooms; }

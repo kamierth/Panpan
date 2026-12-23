@@ -1,13 +1,3 @@
-# RelayChat 轻聊 —— 根 CMakeLists.txt（gateway 分工维护）
-#
-# 目标 relaychat：
-#   - 原 /ws 与 AI：server/main.cpp、server/ai.cpp
-#   - V2 账号聊天 /v2/ws：server/v2/gateway.cpp（gateway 分工）
-#     + server/v2/accounts.{h,cpp}（accounts 分工）
-#     + server/v2/chat.{h,cpp}（chat 分工）
-#   - V3 增量：server/v2/files.{h,cpp}（files 分工）、server/v2/bots.{h,cpp}（bots 分工）
-# gateway 只负责纳入编译与链接；accounts/chat/files/bots 源文件由各自分工并行写入。
-
 cmake_minimum_required(VERSION 3.16)
 
 # 启用 C：供 SQLite3 amalgamation（sqlite3.c）编译。

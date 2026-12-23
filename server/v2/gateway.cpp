@@ -1,6 +1,6 @@
 // RelayChat 轻聊 V2/V3 —— gateway 分工
 //
-// 本文件与根 CMakeLists.txt 属于 gateway 分工，独立注册 /v2/ws，保持 /ws 不变。
+// 本文件与根 CMakeLists.txt 属于 gateway 分工，注册 /v2/ws。
 // 依赖并行模块 accounts（server/v2/accounts.{h,cpp}）、chat（server/v2/chat.{h,cpp}）、
 // files（server/v2/files.{h,cpp}）、bots（server/v2/bots.{h,cpp}），仅按签名调用，不实现业务：
 //

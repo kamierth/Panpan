@@ -4,8 +4,6 @@
 / 失败 {type:"error",id,op,message}；服务端主动推送 {type:"message",message:Message}。
 仅依赖标准库与 websockets（>=12，兼容 15）。Python 3.13。
 
-与原 /ws 协议完全独立，不修改、不依赖原测试的运行结果；复用 client.py 的
-``open_websocket``/``close_ws`` 以兼容 websockets 12~15。
 """
 from __future__ import annotations
 
@@ -15,10 +13,33 @@ import os
 import random
 import time
 
-from client import close_ws, open_websocket
-
-# V2 网关地址，可用环境变量覆盖（与原 /ws 相互独立）。
+# V2 网关地址，可用环境变量覆盖。
 DEFAULT_V2_URL = os.environ.get("RELAYCHAT_V2_URL", "ws://127.0.0.1:8090/v2/ws")
+
+MAX_FRAME = 2 ** 21
+
+
+async def open_websocket(url: str = DEFAULT_V2_URL, open_timeout: float = 10.0):
+    """兼容 websockets 12/13/14/15 的连接函数。"""
+    try:
+        from websockets.asyncio.client import connect
+    except ImportError:  # 老版本 websockets
+        import websockets
+
+        return await websockets.connect(url, max_size=MAX_FRAME, open_timeout=open_timeout)
+
+    return await connect(url, max_size=MAX_FRAME, open_timeout=open_timeout)
+
+
+async def close_ws(ws) -> None:
+    """安全关闭一个裸 websocket（连接可能已被服务端关闭）。"""
+    if ws is None:
+        return
+    try:
+        await ws.close()
+    except Exception:
+        pass
+
 
 # 与 V2.md 一致的字段限制。
 NAME_MIN, NAME_MAX = 1, 24

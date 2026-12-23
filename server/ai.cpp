@@ -1,7 +1,7 @@
 // RelayChat 轻聊 —— AI 分工文件
 // 实现 server/ai.hpp 中的 ai::ready / ai::submit / ai::submitConfigured。
 //
-// 设计要点（对应 PROTOCOL.md 的 ai 分工）：
+// 设计要点：
 //   * 最多 2 并发、有限队列（16），提交非阻塞，失败返回 false 不回调，
 //     成功后后台恰好回调一次。
 //   * 通过 posix_spawnp 调用系统可执行程序 curl（无 shell），不依赖 libcurl。

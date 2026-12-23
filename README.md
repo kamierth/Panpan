@@ -4,7 +4,7 @@ Panpan 是用 Qt Quick 编写的桌面聊天软件。你可以通过个人号码
 
 ## 本机启动
 
-先按下文启动服务端，再打开 `build/desktop-v4/Panpan.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。旧版网页仍使用独立的访客房间，不能与桌面账号互聊。
+先按下文启动服务端，再打开 `build/desktop-v4/Panpan.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。
 
 ### 重新构建桌面端
 
@@ -28,9 +28,7 @@ $env:WSLENV = (@($env:WSLENV,'DEEPSEEK_API_KEY/u','DEEPSEEK_MODEL/u') -ne '') -j
 wsl.exe -e bash run.sh
 ```
 
-若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。服务重启后，网页版访客房间会清空。
-
-打开 [Panpan](http://127.0.0.1:8090/)。在两个浏览器窗口中输入相同房间和不同昵称。不配置密钥也能聊天。使用真实 AI 会产生 API 费用，默认模型 deepseek-flash。
+若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。
 
 ## AI 私聊和模型设置
 
@@ -49,7 +47,7 @@ wsl.exe -e bash run.sh
 
 ## 数据与范围
 
-本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。网页访客协议见 [PROTOCOL.md](PROTOCOL.md)，桌面协议见 [V2.md](V2.md) 和 [V3.md](V3.md)。
+本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。桌面协议见 [V2.md](V2.md) 和 [V3.md](V3.md)。
 
 应用图标和坐姿熊猫吉祥物原图位于 client/qml/assets/brand，真人默认头像使用吉祥物。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。
 

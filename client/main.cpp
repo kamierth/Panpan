@@ -14,7 +14,6 @@
 #include <QIcon>
 #include <QUrl>
 
-#include "chatclient.h"
 #include "window/framelesshelper.h"
 #include "mock/mockchatbackend.h"
 
@@ -37,17 +36,13 @@ int main(int argc, char *argv[])
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     QCommandLineParser parser;
-    QCommandLineOption legacyOpt(QStringLiteral("legacy"),
-                                 QStringLiteral("Launch legacy WebSocket UI instead of Fluent UI Preview."));
     QCommandLineOption captureOpt(QStringLiteral("capture-screens"),
                                   QStringLiteral("Capture all UI states to directory for visual QA and exit."),
                                   QStringLiteral("dir"));
-    parser.addOption(legacyOpt);
     parser.addOption(captureOpt);
     parser.addOption(QCommandLineOption("demo","Offline preview"));
     parser.process(app);
 
-    ChatClient legacyClient;
     MockChatBackend mockBackend;
     FramelessWindowHelper framelessHelper;
 
@@ -55,7 +50,6 @@ int main(int argc, char *argv[])
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty("wire",&bridge);
     engine.rootContext()->setContextProperty("demoMode",parser.isSet(captureOpt) || app.arguments().contains("--demo"));
-    engine.rootContext()->setContextProperty(QStringLiteral("chat"), &legacyClient);
     engine.rootContext()->setContextProperty(QStringLiteral("mockBackend"), &mockBackend);
     engine.rootContext()->setContextProperty(QStringLiteral("framelessHelper"), &framelessHelper);
 
@@ -63,16 +57,14 @@ int main(int argc, char *argv[])
         &engine, &QQmlApplicationEngine::objectCreationFailed, &app,
         []() { QCoreApplication::exit(-1); }, Qt::QueuedConnection);
 
-    const QUrl entryUrl = parser.isSet(legacyOpt)
-                          ? QUrl(QStringLiteral("qrc:/Main.qml"))
-                          : QUrl(QStringLiteral("qrc:/ui/Main.qml"));
+    const QUrl entryUrl(QStringLiteral("qrc:/ui/Main.qml"));
     engine.load(entryUrl);
 
     if (engine.rootObjects().isEmpty())
         return -1;
 
     const QString captureDir = parser.value(captureOpt);
-    if (!captureDir.isEmpty() && !parser.isSet(legacyOpt)) {
+    if (!captureDir.isEmpty()) {
         auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
         if (!win)
             return -1;
