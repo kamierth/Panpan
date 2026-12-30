@@ -64,14 +64,25 @@ Item {
     property var inbox: ({})
     property var awaitingSession: ({})
     property string transfer: ""
-    property bool aiThinking: false
-    property string aiThinkingRole: ""
+    // askBot's OK acknowledges the question. A later push (or error) ends the wait.
+    property var questions: []
+    readonly property var currentQuestions: questions.filter(q=>q.sid===activeSessionId)
+    readonly property bool aiThinking: currentQuestions.length>0
+    readonly property string aiThinkingRole: [...new Set(currentQuestions.map(q=>q.name))].join("、")
+    property var loading: ({})
+    property bool loadFailed: false
+    readonly property bool loadingHistory: !!loading.history
+    function finishQuestion(sid,bid){
+        let q=questions.find(v=>v.sid===sid && v.bid===bid)
+        if(q)questions=questions.filter(v=>v!==q)
+    }
     signal entered()
     signal contact(var person)
     function req(op,args,done) {
         if(!wire.connected){notice="服务未连接，请先启动服务";wire.open();return}
         let id=wire.request(op,args)
         if(id && done)pending[id]=done
+        return id
     }
     function avatar(a,provider){if(a?.startsWith("provider:"))return Theme.providerPhoto(a.slice(9));if(provider&&!a?.startsWith("data:"))return Theme.providerPhoto(provider);return a && a.startsWith("data:image/jpeg;base64,")?a:Theme.defaultPhoto}
     function groupAvatar(a) {
@@ -133,9 +144,10 @@ Item {
         req(x.privateAI?"deletePrivateBot":"hideSession",args,()=>{
             sessions=sessions.filter(r=>r.sessionId!==sid)
             delete inbox[sid]
+            questions=questions.filter(q=>q.sid!==sid)
             if(activeSessionId===sid){
                 activeSessionId="";activeSession=null;activeGroupMembers=[]
-                activeMessages=[];bots=[];aiThinking=false;botMemory=null;botMemoryLoading=false
+                cancelLoads();activeMessages=[];bots=[];botMemory=null;botMemoryLoading=false
             }
             entered()
         })
@@ -145,11 +157,47 @@ Item {
         req("user",{uid:uid},d=>add(d.user,true));return true
     }
     function showUser(uid){req("user",{uid:uid},d=>contact(person(d.user)))}
+    // Only these read-only queries can be retried. Never replay sends or AI calls.
+    function cancelLoads(){
+        for(let op in loading)delete pending[loading[op].id]
+        loading={};loadFailed=false
+    }
+    function loadSessionPart(op,args,done,attempt=0){
+        if(loading[op])delete pending[loading[op].id]
+        let id=req(op,args,done)
+        if(!id){loadFailed=true;return}
+        let next=Object.assign({},loading)
+        next[op]={id,args,done,attempt,deadline:Date.now()+4000}
+        loading=next
+    }
+    function settleLoad(op,id,failed){
+        if(!loading[op] || loading[op].id!==id)return
+        let next=Object.assign({},loading)
+        delete next[op]
+        loading=next
+        if(failed)loadFailed=true
+    }
+    function checkLoads(now){
+        let snapshot=loading
+        for(let op in snapshot){
+            let task=snapshot[op]
+            if(now<task.deadline)continue
+            if(!task.attempt)loadSessionPart(op,task.args,task.done,1)
+            else {
+                delete pending[task.id]
+                settleLoad(op,task.id,true)
+            }
+        }
+    }
+    Timer {
+        interval:500;repeat:true;running:Object.keys(s.loading).length>0
+        onTriggered:s.checkLoads(Date.now())
+    }
     function refreshGroup(){
         if(activeSession?.chatType!=="group")return
         let gid=activeSession.targetId,sid=activeSessionId
-        req("group",{gid},d=>{if(d&&d.group)applyGroupInfo(d.group);if(sid===activeSessionId&&d&&d.members)activeGroupMembers=d.members.map(person)})
-        changeBot("bots",{})
+        loadSessionPart("group",{gid},d=>{if(d&&d.group)applyGroupInfo(d.group);if(sid===activeSessionId&&d&&d.members)activeGroupMembers=d.members.map(person)})
+        loadSessionPart("bots",{gid},d=>applyBots(sid,d.bots))
     }
     function changeBot(op,params){
         let gid=activeSession.targetId,sid=activeSessionId
@@ -161,12 +209,15 @@ Item {
     function selectSession(sid){
         let x=sessions.find(r=>r.sessionId===sid)
         if(!x)return
-        if(activeSessionId!==sid){botMemory=null;botMemoryLoading=false}
-        activeSession=x;activeSessionId=sid;activeGroupMembers=[];bots=[]
+        cancelLoads()
+        if(activeSessionId!==sid){
+            botMemory=null;botMemoryLoading=false;activeGroupMembers=[];bots=[]
+        }
+        activeSession=x;activeSessionId=sid
         activeMessages=inbox[sid]||[]
         if(activeMessages.length)markVisible()
         refreshGroup()
-        req("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
+        loadSessionPart("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
             for(let m of d.messages)receive(m,false)
             if(activeSessionId===sid)markVisible()
         })
@@ -246,7 +297,7 @@ Item {
         }
         if(push&&!own&&!sys&&activeSessionId===sid)markVisible()
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
-        if(ai&&push)aiThinking=false
+        if(ai&&push)finishQuestion(sid,String(-Number(m.from)))
     }
     function sendMessage(text,id,imageFid){
         if(!activeSession)return
@@ -259,16 +310,17 @@ Item {
             id=bots[0].id
         }
         if(id){
-            aiThinkingRole=bots.find(b=>b.id===id)?.name||"AI";aiThinking=true;expiry.restart()
+            let name=bots.find(b=>b.id===id)?.name||"AI"
             let args={gid:target,bid:id,text}
             if(imageFid)args.imageFid=String(imageFid)
-            req("askBot",args)
+            let requestId=req("askBot",args)
+            if(requestId)questions=questions.concat([{requestId,sid:activeSessionId,bid:String(id),name,until:Date.now()+125000}])
         }else req("send",{target,kind:activeSession.chatType==="group"?"group":"dm",text})
     }
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
-        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};pending={};aiThinking=false;transfer="";botMemory=null;botMemoryLoading=false
+        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};cancelLoads();pending={};questions=[];transfer="";botMemory=null;botMemoryLoading=false
     }
     function logout(){reset();wire.close()}
     Timer {
@@ -278,7 +330,13 @@ Item {
         running: !demoMode && !wire.connected
         onTriggered: wire.open()
     }
-    Timer{id:expiry;interval:125000;onTriggered:s.aiThinking=false}
+    Timer {
+        interval:1000;repeat:true;running:s.questions.length>0
+        onTriggered:{
+            let now=Date.now()
+            if(s.questions.some(q=>q.until<=now))s.questions=s.questions.filter(q=>q.until>now)
+        }
+    }
     Component.onCompleted:if(!demoMode)wire.open()
     Connections {
         target:wire
@@ -309,10 +367,16 @@ Item {
             }
             if(msg.type==="message"){s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
+            s.settleLoad(msg.op,msg.id,msg.type==="error")
             if(msg.op==="testConfig"&&cb){cb(msg.type==="error"?msg.message:"");return}
             if(msg.type==="error"){
                 if(msg.op==="markRead")for(let row of s.sessions)row.pendingRead=false
-                s.notice=msg.message;s.aiThinking=false;return
+                if(msg.op==="askBot"){
+                    let q=s.questions.find(v=>v.requestId===msg.id)
+                    s.questions=s.questions.filter(v=>v.requestId!==msg.id)
+                    if(q && q.sid!==s.activeSessionId)return
+                }
+                s.notice=msg.message;return
             }
             if(cb)cb(msg.data)
         }

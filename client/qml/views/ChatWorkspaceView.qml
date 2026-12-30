@@ -355,7 +355,7 @@ Rectangle {
                     ColumnLayout {
                         Layout.fillWidth:true;spacing:3
                         LabelText {text:current?current.title:"Panpan";font.pixelSize:16;font.weight:Font.DemiBold;Layout.fillWidth:true}
-                        LabelText {text:root.privateAI?"AI 私聊":current?(root.group?(store.activeGroupMembers.length+" 位成员"+(root.botList.length?" · "+root.botList.length+" 个 AI":"")):"私聊"):"选择或创建会话";font.pixelSize:12;color:Theme.textSecondary;Layout.fillWidth:true}
+                        LabelText {text:root.privateAI?"AI 私聊":current?(root.group?(!demoMode&&!store.activeGroupMembers.length?(store.loadFailed?"群资料加载失败":"加载群资料中…"):store.activeGroupMembers.length+" 位成员"+(root.botList.length?" · "+root.botList.length+" 个 AI":"")):"私聊"):"选择或创建会话";font.pixelSize:12;color:Theme.textSecondary;Layout.fillWidth:true}
                         TapHandler {onTapped:root.details()}
                     }
 
@@ -423,7 +423,13 @@ Rectangle {
                         }
                     }
                 }
-                LabelText {anchors.centerIn:parent;visible:!timeline.count;text:current?"还没有消息":"搜索个人号码开始私聊，或点 ＋ 创建群聊";color:Theme.textSecondary}
+                LabelText {anchors.centerIn:parent;visible:!timeline.count;text:!current?"搜索个人号码开始私聊，或点 ＋ 创建群聊":!demoMode&&store.loadingHistory?"正在加载消息…":!demoMode&&store.loadFailed?"消息暂时无法加载":"还没有消息";color:Theme.textSecondary}
+            }
+            Button {
+                visible:!demoMode && store.loadFailed && !!current
+                Layout.alignment:Qt.AlignHCenter;flat:true;palette.buttonText:Theme.accent
+                text:"会话加载不完整，点击重试"
+                onClicked:store.selectSession(store.activeSessionId)
             }
             LabelText {visible:store.aiThinking;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {

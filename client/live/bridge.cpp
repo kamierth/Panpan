@@ -14,6 +14,7 @@
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QDateTime>
+#include <QTimer>
 
 namespace relay {
 
@@ -79,6 +80,22 @@ void Bridge::close()
 
 void Bridge::onConnected()
 {
+    // A stalled WSL connection can remain in ConnectedState indefinitely.
+    // Require a pong or application response before the second missed interval.
+    auto *socket = m_socket;
+    auto *heartbeat = new QTimer(socket);
+    auto *deadline = new QTimer(socket);
+    deadline->setSingleShot(true);
+    connect(socket, &QWebSocket::pong, deadline, &QTimer::stop);
+    connect(socket, &QWebSocket::textMessageReceived, deadline, &QTimer::stop);
+    connect(heartbeat, &QTimer::timeout, socket, [socket,deadline] {
+        if (!deadline->isActive() && socket->state()==QAbstractSocket::ConnectedState) {
+            deadline->start(10000);
+            socket->ping();
+        }
+    });
+    connect(deadline, &QTimer::timeout, socket, [socket] { socket->abort(); });
+    heartbeat->start(5000);
     setConnected(true);
     emit progress(QStringLiteral("已连接服务器"));
 }

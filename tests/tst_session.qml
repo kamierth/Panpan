@@ -1,0 +1,68 @@
+import QtQuick
+import QtTest
+import "../client/qml/components"
+
+Item {
+    property bool demoMode:false
+    QtObject {
+        id:wire
+        property bool connected:true
+        property int seq:0
+        signal frame(var msg)
+        signal problem(string text)
+        signal progress(string text)
+        function open(){}
+        function request(op,args){return String(++seq)}
+        function reply(op,id,data){frame({id,op,type:"ok",data})}
+    }
+    LiveStore {id:live}
+    TestCase {
+        name:"Session"
+        when:windowShown
+        function init(){
+            live.reset()
+            live.currentUserId="1"
+            live.add({gid:"9",name:"私聊",privateAI:true},false)
+            live.add({gid:"10",name:"闲聊群"},false)
+            live.selectSession("group_9")
+            live.applyBots("group_9",[{bid:"4",name:"Deep seek PRO"}])
+        }
+        function test_switch(){
+            live.sendMessage("问题","")
+            let ask=String(wire.seq)
+            wire.reply("askBot",ask,{})
+            compare(live.aiThinkingRole,"Deep seek PRO")
+            live.selectSession("group_10")
+            verify(!live.aiThinking)
+            let group=live.loading.group.id, history=live.loading.history.id
+            live.applyBots("group_10",[{bid:"5",name:"小鱼"}])
+            live.sendMessage("第二个问题","5")
+            let second=String(wire.seq)
+            wire.reply("history",history,{messages:[{from:"2",name:"A",mid:"8",text:"hello",kind:"group",target:"10",ts:42}]})
+            wire.reply("group",group,{members:[{uid:"2",name:"A"}]})
+            compare(live.activeGroupMembers.length,1)
+            compare(live.activeMessages[0].rawText,"hello")
+            wire.frame({type:"message",message:{from:"-4",name:"Deep seek PRO",mid:"9",text:"回复",kind:"group",target:"9",ts:44}})
+            compare(live.aiThinkingRole,"小鱼")
+            compare(live.activeMessages.length,1)
+            wire.frame({type:"error",op:"askBot",id:second,message:"超时"})
+            verify(!live.aiThinking)
+            live.selectSession("group_9")
+            verify(!live.aiThinking)
+            compare(live.activeMessages[0].rawText,"回复")
+        }
+        function test_retry(){
+            let old=live.loading.history.id
+            live.selectSession("group_10")
+            live.checkLoads(Date.now()+5000)
+            verify(live.loading.history.attempt===1)
+            wire.reply("history",old,{messages:[]})
+            verify(live.loadingHistory)
+            live.checkLoads(Date.now()+10000)
+            verify(live.loadFailed&&!live.loadingHistory)
+            live.selectSession("group_10")
+            wire.reply("history",live.loading.history.id,{messages:[]})
+            verify(!live.loadingHistory&&!live.loadFailed)
+        }
+    }
+}
