@@ -105,7 +105,7 @@ std::string resolvePublic(const std::string& base) {
 
 constexpr int kWorkers = 2;                     // 最多并发
 constexpr std::size_t kMaxQueue = 16;           // 有限队列
-constexpr std::size_t kMaxOutput = 1u << 20;    // 单次输出上限 1 MiB
+constexpr std::size_t kMaxOutput = 1u << 22;    // 单次输出上限 4 MiB
 constexpr int kTimeoutSec = 120;                // curl 总超时（秒）
 constexpr int kConnectTimeoutSec = 20;          // 连接超时（秒）
 
@@ -301,24 +301,24 @@ std::string buildBody(const Config& cfg, const std::vector<Message>& msgs) {
   return Json::writeString(builder, root);
 }
 
-// 判断响应正文是否携带“不支持图片/多模态”类错误（用于给出友好中文提示）。
-bool isVisionUnsupportedError(const std::string& body) {
-  std::string b = body;
-  std::transform(b.begin(), b.end(), b.begin(),
-                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  static const char* kPhrases[] = {
-      "image_url",               "vision",
-      "multimodal",              "does not support image",
-      "not support image",       "invalid content type",
-      "unknown variant",         "images are not supported",
-      "unsupported content"};
-  for (const char* ph : kPhrases) {
-    if (b.find(ph) != std::string::npos) return true;
-  }
-  return false;
+// Only classify provider errors, never search the assistant's answer.
+std::string imageError(const Json::Value& error) {
+  std::string detail=error.isString()?error.asString():error.toStyledString();
+  std::transform(detail.begin(),detail.end(),detail.begin(),
+                 [](unsigned char c){ return static_cast<char>(std::tolower(c)); });
+  auto has=[&](const char* term){return detail.find(term)!=std::string::npos;};
+  if (has("timeout") || has("timed out")) return "图片识别超时，请重试";
+  if (has("context_length") || has("context window")) return "上下文过长，请压缩记忆后重试";
+  if (has("too large") || has("dimension") || has("resolution") || has("pixel") || has("image size"))
+    return "图片尺寸或大小超出模型限制，请裁剪或缩小图片后重试";
+  if (has("does not support image") || has("not support image") || has("images are not supported")
+      || has("vision not supported") || has("does not support vision") || has("does not support multimodal"))
+    return "当前模型不支持图片识别，请切换视觉模型";
+  if(has("image") || has("base64")) return "服务商无法处理该图片，请尝试裁剪或转换为 PNG、JPEG 后重试";
+  return "图片请求失败，请检查模型配置、额度或稍后重试";
 }
 
-std::pair<bool, std::string> parseResponse(const std::string& body) {
+std::pair<bool, std::string> parseResponse(const std::string& body, bool hasImages) {
   Json::CharReaderBuilder builder;
   builder["collectComments"] = false;
   std::unique_ptr<Json::CharReader> reader(builder.newCharReader());
@@ -328,14 +328,20 @@ std::pair<bool, std::string> parseResponse(const std::string& body) {
   if (!reader->parse(body.data(), body.data() + body.size(), &root, &errs)) {
     return {false, "AI 响应解析失败，请稍后重试。"};
   }
-  if (root.isObject() && root.isMember("error")) {
+  if (root.isObject() && !root["error"].isNull()) {
+    if (hasImages) return {false,imageError(root["error"])};
     return {false, "AI 服务返回错误，请稍后重试。"};
   }
   const Json::Value& choices = root["choices"];
   if (choices.isArray() && !choices.empty()) {
-    const Json::Value& content = choices[0]["message"]["content"];
+    const Json::Value& message = choices[0]["message"];
+    const Json::Value& content = message["content"];
     if (content.isString() && !content.asString().empty()) {
-      return {true, content.asString()};
+      std::string text = content.asString();
+      // finish_reason == "length"：模型因 max_tokens/长度限制提前截断，附加提示而非静默丢字。
+      if (choices[0].get("finish_reason", "").asString() == "length")
+        text += "\n\n（回复因长度限制被截断）";
+      return {true, std::move(text)};
     }
   }
   return {false, "AI 未返回有效内容，请稍后重试。"};
@@ -460,7 +466,7 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
   argStore.reserve(18);
   argStore.push_back("curl");
   argStore.push_back("-q");
-  // 去掉 -f：让 curl 输出 HTTP 错误 JSON 体，便于 isVisionUnsupportedError 识别；
+  // 去掉 -f：让 curl 输出 HTTP 错误 JSON 体，便于 识别错误类型；
   // 错误正文只会被解析成友好中文提示，绝不回传原始内容。
   argStore.push_back("-sS");
   argStore.push_back("-m");
@@ -531,14 +537,9 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
   int status = 0;
   while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
 
-  // 服务商返回的 HTTP 错误正文（JSON）先识别视觉不支持，其余由 parseResponse
-  // 映射为安全中文提示，绝不回传原始内容/密钥。
-  if (hasImages && isVisionUnsupportedError(response))
-    return {false, "当前模型不支持多模态图片识别，请切换到支持视觉的模型（如 Gemini、豆包或 GPT）"};
-
   if (WIFEXITED(status)) {
     int code = WEXITSTATUS(status);
-    if (code == 0) return parseResponse(response);
+    if (code == 0) return parseResponse(response,hasImages);
     if (code == 28) return {false, "AI 请求超时，请稍后重试。"};
     return {false, "AI 服务暂时不可用，请稍后重试。"};
   }

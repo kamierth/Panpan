@@ -12,6 +12,22 @@ Item {
     property var sessions: []
     property string activeSessionId: ""
     property var activeSession: null
+    property var peerOnline:null
+    property string presenceId:""
+    function refreshPresence(){
+        if(presenceId)delete pending[presenceId]
+        if(!authenticated||activeSession?.chatType!=="private")return
+        let sid=activeSessionId
+        presenceId=req("presence",{uid:activeSession.targetId},d=>{
+            if(sid===activeSessionId)peerOnline=!!d.online
+        })||""
+    }
+    onActiveSessionIdChanged:{peerOnline=null;Qt.callLater(refreshPresence)}
+    Timer {
+        interval:5000;repeat:true
+        running:s.authenticated && s.activeSession?.chatType==="private"
+        onTriggered:s.refreshPresence()
+    }
     property var activeMessages: []
     property var activeGroupMembers: []
     property var bots: []
@@ -56,7 +72,7 @@ Item {
             sessions=sessions.slice()
         }
         if(sid!==activeSessionId)return
-        bots=list.map(b=>({id:b.bid,baseName:b.name,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0",supportsVision:b.supportsVision!==false}))
+        bots=list.map(b=>({id:b.bid,model:b.model,baseName:b.name,name:b.displayName||b.name,avatar:"AI",avatarUrl:avatar(b.avatar,b.provider),prompt:"AI",isBot:true,color:"#458BD0",supportsVision:b.supportsVision!==false}))
         for(let b of bots)updateFaces("-"+b.id,b.name,b.avatarUrl)
     }
     property string notice: ""
@@ -284,7 +300,7 @@ Item {
         let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
         let ai=Number(m.from)<0
         let sys=Number(m.from)===0
-        let row={senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,file:m.file||null}
+        let row={senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,quote:m.quote||null,file:m.file||null}
         list=list.concat([row]).sort((a,b)=>Number(a.msgId)-Number(b.msgId)).slice(-500)
         inbox[sid]=list
         if(activeSessionId===sid)activeMessages=list
@@ -299,7 +315,7 @@ Item {
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&push)finishQuestion(sid,String(-Number(m.from)))
     }
-    function sendMessage(text,id,imageFid){
+    function sendMessage(text,id,imageFid,replyTo){
         if(!activeSession)return
         text=text||""
         imageFid=imageFid||""
@@ -312,10 +328,15 @@ Item {
         if(id){
             let name=bots.find(b=>b.id===id)?.name||"AI"
             let args={gid:target,bid:id,text}
+            if(replyTo)args.replyTo=String(replyTo)
             if(imageFid)args.imageFid=String(imageFid)
             let requestId=req("askBot",args)
             if(requestId)questions=questions.concat([{requestId,sid:activeSessionId,bid:String(id),name,until:Date.now()+125000}])
-        }else req("send",{target,kind:activeSession.chatType==="group"?"group":"dm",text})
+        }else {
+            let args={target,kind:activeSession.chatType==="group"?"group":"dm",text}
+            if(replyTo)args.replyTo=String(replyTo)
+            req("send",args)
+        }
     }
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){

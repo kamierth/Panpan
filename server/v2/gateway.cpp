@@ -238,6 +238,13 @@ public:
         return out;
     }
 
+    // 判断某 uid 是否至少有一个在线连接。
+    bool isOnline(const std::string& uid) {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = byUid_.find(uid);
+        return it != byUid_.end() && !it->second.empty();
+    }
+
 private:
     std::mutex m_;
     std::unordered_map<std::string, std::unordered_set<drogon::WebSocketConnectionPtr>>
@@ -496,7 +503,8 @@ private:
             op == "createPrivateBot" || op == "botAvatar" || op == "renameBot" || op == "deletePrivateBot";
         const bool configOp = op == "testConfig" || op == "configs" || op == "saveConfig" || op == "deleteConfig";
         const bool memoryOp = op == "botMemory" || op == "clearBotMemory" || op == "compactBot";
-        if (!configOp && !accountOp && !chatOp && !fileOp && !botOp && !memoryOp) {
+        const bool presenceOp = op == "presence";
+        if (!configOp && !accountOp && !chatOp && !fileOp && !botOp && !memoryOp && !presenceOp) {
             sendError(t.conn, t.id, op, "未知操作");
             return;
         }
@@ -507,6 +515,12 @@ private:
         }
 
         try {
+            if (op == "presence") {
+                Json::Value data;
+                data["online"] = online.isOnline(t.req.get("uid", "").asString());
+                sendOk(t.conn, t.id, "presence", data);
+                return;
+            }
             if (op == "testConfig") {
                 ai::Config cfg;
                 auto cid = t.req.get("cid","").asString();
@@ -544,6 +558,9 @@ private:
                 auto cid = t.req.get("cid","").asString();
                 if (!cid.empty()) relay::getConfig(db,uid,cid);
             }
+            std::string removedBotDisplay;
+            if (op == "removeBot")
+                removedBotDisplay = botDisplayName(t.req);
             if (configOp)
                 data = relay::configs(db,uid,t.req);
             else if (accountOp)
@@ -602,6 +619,16 @@ private:
             }
             Json::Value notice;
             std::vector<std::string> noticeRecipients;
+            // removeBot 成功后写入持久化群系统消息并广播（带被移除 AI 名字编号）。
+            if (op == "removeBot") {
+                const std::string ownerName =
+                    relay::getUser(db, uid).get("name", "").asString();
+                notice = relay::addGroupSystemNotice(
+                    db, parseId(t.req.get("gid", "").asString()),
+                    "「" + ownerName + "」移除了 AI「" + removedBotDisplay + "」",
+                    noticeRecipients);
+            }
+
             if (data.isObject() && data.isMember("_notice")) {
                 notice = data["_notice"];
                 noticeRecipients = recipients;
@@ -699,6 +726,9 @@ private:
         // 先组装上下文（读 DB，可能抛业务错误），避免 sendOk 后再失败造成重复响应。
         auto messages = relay::assembleContext(db, gid, bid, prompt, questionMid,
                                                askerName, text);
+        const auto quote=data["message"].get("quote",Json::nullValue);
+        if (quote.isObject())
+            messages.back().content="引用 "+quote["name"].asString()+" 的消息："+quote["text"].asString()+"\n"+messages.back().content;
         if (!imageDataUrl.empty())
             messages.back().imageDataUrls.push_back(imageDataUrl);
 
@@ -886,6 +916,30 @@ private:
         const bool found = (sqlite3_step(st) == SQLITE_ROW);
         sqlite3_finalize(st);
         return found;
+    }
+
+    // removeBot 前读取 AI 展示名（name #编号），供删除后的系统消息使用。
+    std::string botDisplayName(const Json::Value& req) {
+        const auto gid = parseId(req.get("gid", "").asString());
+        const auto bid = parseId(req.get("bid", "").asString());
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(
+                db, "SELECT display_name FROM named_bots WHERE gid = ? AND bid = ?",
+                -1, &st, nullptr) != SQLITE_OK) {
+            if (st) sqlite3_finalize(st);
+            throw std::runtime_error("数据库错误");
+        }
+        sqlite3_bind_int64(st, 1, gid);
+        sqlite3_bind_int64(st, 2, bid);
+        std::string name;
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            const unsigned char* t = sqlite3_column_text(st, 0);
+            if (t) name = reinterpret_cast<const char*>(t);
+        }
+        sqlite3_finalize(st);
+        if (name.empty())
+            throw std::invalid_argument("AI 不存在");
+        return name;
     }
 };
 

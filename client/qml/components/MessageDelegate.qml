@@ -10,6 +10,7 @@ Item {
     height: innerLoader.height + topGap
 
     required property int index
+    property var quote: null
     property var attachment: null
     signal retrieve(bool show)
     property string photo: ""
@@ -49,23 +50,12 @@ Item {
         text: root.attachment ? "点击另存为附件 "+root.rawText : root.rawText.indexOf("\n") >= 0 ? root.rawText.slice(0, root.rawText.indexOf("\n")) : root.rawText
     }
 
-    readonly property bool isMultiLineOrCode: hasCodeSegment || root.rawText.indexOf("\n") >= 0
+    readonly property bool isMultiLineOrCode: !!quote || hasCodeSegment || root.rawText.indexOf("\n") >= 0
                                               || (singleLineMetrics.advanceWidth + 28 > maxBubbleWidth)
 
     readonly property int resolvedBubbleWidth: isMultiLineOrCode
                                                ? maxBubbleWidth
                                                : Math.max(44, Math.min(maxBubbleWidth, Math.ceil(singleLineMetrics.advanceWidth) + 28))
-
-    // Right-click handler that doesn't interfere with left-click drag text selection
-    TapHandler {
-        acceptedButtons: Qt.RightButton
-        onTapped: function(eventPoint) {
-            if (root.isDivider)
-                return;
-            var pt = root.mapToItem(null, eventPoint.position.x, eventPoint.position.y);
-            root.contextMenuRequested(pt.x, pt.y, root.rawText, root.currentSelection, root.senderName);
-        }
-    }
 
     Item {
         id: innerLoader
@@ -168,6 +158,16 @@ Item {
                 // 消息内容卡片（6px 标准外角 + 连续消息内侧 2px 咬合圆角）
                 Rectangle {
                     id: cardBox
+                    // Right-click handler that doesn't interfere with left-click drag text selection
+                    TapHandler {
+                        acceptedButtons: Qt.RightButton
+                        onTapped: function(eventPoint) {
+                            if (root.isDivider)
+                                return;
+                            var pt = cardBox.mapToItem(null, eventPoint.position.x, eventPoint.position.y);
+                            root.contextMenuRequested(pt.x, pt.y, root.rawText, root.currentSelection, root.senderName);
+                        }
+                    }
                     anchors.right: root.isOwn ? parent.right : undefined
                     width: root.resolvedBubbleWidth
                     height: segCol.implicitHeight + 18
@@ -191,6 +191,19 @@ Item {
                         anchors.topMargin: 9
                         spacing: 7
 
+                        Rectangle {
+                            visible:!!root.quote
+                            Layout.fillWidth:true;implicitHeight:32;radius:6
+                            color:Theme.subtleSurface
+                            Rectangle {width:3;height:parent.height;radius:1;color:Theme.accent}
+                            Text {
+                                anchors.fill:parent;anchors.leftMargin:10;anchors.rightMargin:6
+                                text:root.quote?(root.quote.name+" · "+(root.quote.image?"[图片]":root.quote.text.replace(/\s+/g," "))):""
+                                textFormat:Text.PlainText;verticalAlignment:Text.AlignVCenter;elide:Text.ElideRight
+                                color:Theme.textSecondary;font.family:Theme.fontUI;font.pixelSize:12
+                            }
+                            TapHandler {enabled:!!root.quote?.image && !!root.quote?.fid;onTapped:wire.preview(root.quote)}
+                        }
                         Row {
                             visible: !!root.attachment
                             spacing: 14

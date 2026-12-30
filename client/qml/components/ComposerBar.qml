@@ -72,6 +72,7 @@ Rectangle {
     function swapDraft() {
         if (previousKey === sessionKey) return
         if (previousKey) drafts[previousKey] = messageInput.text
+        reply=null
         previousKey = sessionKey
         activeRole = null
         pendingImage = null
@@ -90,14 +91,10 @@ Rectangle {
         messageInput.forceActiveFocus();
     }
 
-    function insertQuote(sender, content) {
-        var firstLine = content.replace(/\s+/g, " ").trim();
-        if (firstLine.length > 48)
-            firstLine = firstLine.slice(0, 48) + "…";
-        var prefix = "「" + sender + ": " + firstLine + "」\n";
-        messageInput.text = prefix + messageInput.text;
-        messageInput.cursorPosition = messageInput.text.length;
-        messageInput.forceActiveFocus();
+    property var reply:null
+    function insertQuote(mid,sender,content,picture){
+        reply={mid:mid,label:sender+" · "+(picture?"[图片]":content.replace(/\s+/g," ").slice(0,150))}
+        messageInput.forceActiveFocus()
     }
 
     function insertAiFollowup(content) {
@@ -148,6 +145,7 @@ Rectangle {
             return;
         var roleId = root.activeRole ? String(root.activeRole.id) : "";
         root.sendMessageRequested(trimmed, roleId, root.pendingImage);
+        root.reply=null
         root.pendingImage = null;
         messageInput.text = "";
         root.mentionStartPos = -1;
@@ -226,12 +224,26 @@ Rectangle {
                         enabled:root.connected && !demoMode
                         contentItem:LucideIcon {name:modelData;iconColor:parent.hovered?Theme.accent:Theme.textSecondary}
                         background:Rectangle {radius:6;color:parent.hovered?Theme.hoverSurface:"transparent"}
-                        ToolTip.visible:hovered;ToolTip.text:modelData==="image"?"发送图片":"发送文件"
+                        PanTip { visible: parent.hovered; text: modelData==="image"?"发送图片":"发送文件"; delay: 400 }
                         onClicked:root.attach(modelData==="image")
                     }
                 }
                 Item {Layout.fillWidth:true}
                 Text {visible:messageInput.length>1800;text:messageInput.length+" / 2000";color:Theme.textSecondary}
+            }
+            Rectangle {
+                visible:!!root.reply;Layout.fillWidth:true;implicitHeight:32;radius:7;color:Theme.subtleSurface
+                RowLayout {
+                    anchors.fill:parent;anchors.leftMargin:10;anchors.rightMargin:6;spacing:8
+                    LucideIcon {name:"reply";iconColor:Theme.textSecondary}
+                    Text {text:root.reply?.label||"";Layout.fillWidth:true;elide:Text.ElideRight;textFormat:Text.PlainText;font.family:Theme.fontUI;font.pixelSize:12;color:Theme.textSecondary}
+                    ToolButton {
+                        implicitWidth:24;implicitHeight:24
+                        contentItem:LucideIcon {name:"close";iconColor:Theme.textSecondary}
+                        background:Rectangle {radius:5;color:parent.hovered?Theme.hoverSurface:"transparent"}
+                        onClicked:root.reply=null
+                    }
+                }
             }
             // 1.5 待发送图片附件芯片
             Rectangle {

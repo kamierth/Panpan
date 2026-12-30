@@ -324,9 +324,11 @@ async def test_bots_validation(url):
         too_long = BOT_AVATAR_JPEG_PREFIX + "A" * 16000  # 远超 16000 字符
         await owner.expect_error("addBot", gid=gid, name="b3", avatar=too_long, prompt="p")
 
-        # prompt 长度 1-1500。
-        await owner.expect_error("addBot", gid=gid, name="b4",
+        # prompt 可留空，仍限制为 1500 字符。
+        empty = await owner.call("addBot", gid=gid, name="b4",
                                  avatar=BOT_AVATAR_DEFAULT, prompt="")
+        assert empty["bots"][0]["model"]
+        await owner.call("removeBot",gid=gid,bid=empty["bots"][0]["bid"])
         await owner.expect_error("addBot", gid=gid, name="b5",
                                  avatar=BOT_AVATAR_DEFAULT, prompt="p" * (PROMPT_MAX + 1))
 

@@ -9,7 +9,7 @@ Popup {
     id: root
     parent: Overlay.overlay
     width: 152
-    height: 72 + ((canAsk || canAskImage) ? 41 : 0) + ((canAsk && canAskImage) ? 32 : 0)
+    height: (picture ? 104 : 72) + ((canAsk || canAskImage) ? 41 : 0) + ((canAsk && canAskImage) ? 32 : 0)
     margins: 7
     padding: 5
     modal: false
@@ -20,6 +20,9 @@ Popup {
     property bool canAsk: false
     property bool canAskImage: false
 
+    property bool picture:false
+    signal viewChosen()
+    signal saveChosen()
     signal copyChosen()
     signal quoteChosen()
     signal askChosen()
@@ -47,6 +50,17 @@ Popup {
         spacing: 2
 
         MenuRow {
+            visible:root.picture
+            icon:"image";label:"查看图片"
+            onTriggered:{root.close();root.viewChosen()}
+        }
+        MenuRow {
+            visible:root.picture
+            icon:"file";label:"另存为"
+            onTriggered:{root.close();root.saveChosen()}
+        }
+        MenuRow {
+            visible:!root.picture
             icon: "copy"
             label: "复制"
             onTriggered: { root.copyChosen(); root.close(); }

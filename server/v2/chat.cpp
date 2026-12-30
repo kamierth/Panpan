@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <cstdint>
 #include <stdexcept>
 #include <string>
@@ -30,6 +31,7 @@ namespace {
 constexpr int kNameMaxLen = 24;
 constexpr int kTextMaxLen = 2000;
 constexpr int kHistoryDefault = 50;
+constexpr int kQuotePreviewChars = 150;
 constexpr std::size_t kAvatarMax = 16000;
 constexpr const char* kAvatarPrefix = "data:image/jpeg;base64,";
 
@@ -123,6 +125,25 @@ std::string trim(const std::string& s) {
     }
   }
   return s.substr(b, e - b);
+}
+
+// 截取 UTF-8 前 maxChars 个码点，不跨码点切断；文本已在发送时校验为合法 UTF-8。
+std::string truncateUtf8(const std::string& s, int maxChars) {
+  std::size_t i = 0;
+  int n = 0;
+  const std::size_t len = s.size();
+  while (i < len && n < maxChars) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    std::size_t w = 1;
+    if (c >= 0xF0) w = 4;
+    else if (c >= 0xE0) w = 3;
+    else if (c >= 0xC0) w = 2;
+    else if (c >= 0x80) break;
+    if (i + w > len) break;
+    i += w;
+    ++n;
+  }
+  return s.substr(0, i);
 }
 
 // ---------- SQLite 工具 ----------
@@ -234,6 +255,36 @@ Json::Value membersOf(sqlite3* db, sqlite3_int64 gid) {
   return arr;
 }
 
+// 构建引用预览对象 {mid,from,name,text,image,fid}：text 截断为 kQuotePreviewChars 码点，
+// image/fid 从 files 表读取（仅已完成的图片附件）。被引用消息须已通过同会话校验。
+Json::Value buildQuote(sqlite3* db, sqlite3_int64 quoteMid) {
+  Json::Value q;
+  q["mid"] = std::to_string(quoteMid);
+  q["from"] = "0";
+  q["name"] = "";
+  q["text"] = "";
+  q["image"] = false;
+  q["fid"] = "";
+  {
+    Stmt st(db, "SELECT sender, name, text FROM messages WHERE mid = ?");
+    st.bindInt64(1, quoteMid);
+    if (!st.step()) throw std::invalid_argument("引用的消息不存在");
+    q["from"] = std::to_string(st.colInt64(0));
+    q["name"] = st.colText(1);
+    q["text"] = truncateUtf8(st.colText(2), kQuotePreviewChars);
+  }
+  {
+    Stmt st(db, "SELECT fid,size FROM files WHERE mid = ? AND state = 1 AND image = 1 LIMIT 1");
+    st.bindInt64(1, quoteMid);
+    if (st.step()) {
+      q["image"] = true;
+      q["size"] = static_cast<Json::Int64>(st.colInt64(1));
+      q["fid"] = std::to_string(st.colInt64(0));
+    }
+  }
+  return q;
+}
+
 Json::Value rowToMessage(sqlite3* db, Stmt& st) {
   Json::Value m;
   m["mid"] = std::to_string(st.colInt64(0));
@@ -268,6 +319,18 @@ Json::Value rowToMessage(sqlite3* db, Stmt& st) {
   }
   m["name"] = name;
   m["avatar"] = avatar;
+
+  {
+    Stmt q(db, "SELECT quote_mid FROM message_quotes WHERE mid = ?");
+    q.bindInt64(1, st.colInt64(0));
+    if (q.step()) {
+      try {
+        m["quote"] = buildQuote(db, q.colInt64(0));
+      } catch (const std::invalid_argument&) {
+        // 被引用消息缺失时忽略预览，不影响历史返回。
+      }
+    }
+  }
   return m;
 }
 
@@ -560,6 +623,27 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
   sqlite3_int64 target = parseId(targetStr);
   const std::string targetCanon = std::to_string(target);
 
+  const std::string replyTo = req.get("replyTo", "").asString();
+  sqlite3_int64 quoteMid = 0;
+  const bool hasQuote = !replyTo.empty();
+  if (hasQuote) {
+    quoteMid = parseId(replyTo);
+    Stmt q(db, kind == "dm"
+                 ? "SELECT 1 FROM messages WHERE mid = ? AND kind = 'dm' AND "
+                   "((sender = ? AND target = ?) OR (sender = ? AND target = ?))"
+                 : "SELECT 1 FROM messages WHERE mid = ? AND kind = 'group' AND target = ?");
+    q.bindInt64(1, quoteMid);
+    if (kind == "dm") {
+      q.bindInt64(2, me);
+      q.bindInt64(3, target);
+      q.bindInt64(4, target);
+      q.bindInt64(5, me);
+    } else {
+      q.bindInt64(2, target);
+    }
+    if (!q.step()) throw std::invalid_argument("引用的消息不存在或不属于该会话");
+  }
+
   Json::Value meUser = getUser(db, uid);
   const std::string senderName = meUser.get("name", "").asString();
   const std::string senderAvatar = meUser.get("avatar", "").asString();
@@ -581,8 +665,10 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
 
   const std::int64_t ts = nowMs();
   sqlite3_int64 mid = 0;
+  // Keep both inserts atomic when not already in a gateway batch.
+  std::optional<Tx> quoted;
+  if (hasQuote && sqlite3_get_autocommit(db)) quoted.emplace(db);
   {
-    // Single INSERT is atomic on its own or part of a gateway batch.
     Stmt ins(db,
              "INSERT INTO messages(kind, target, sender, name, avatar, text, ts) "
              "VALUES(?, ?, ?, ?, ?, ?, ?)");
@@ -597,6 +683,13 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
     mid = sqlite3_last_insert_rowid(db);
   }
 
+  if (hasQuote) {
+    Stmt ins(db, "INSERT INTO message_quotes(mid, quote_mid) VALUES(?, ?)");
+    ins.bindInt64(1, mid);
+    ins.bindInt64(2, quoteMid);
+    ins.exec();
+  }
+
   recipients = std::move(tos);
 
   Json::Value message;
@@ -608,6 +701,8 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
   message["avatar"] = senderAvatar;
   message["text"] = text;
   message["ts"] = static_cast<Json::Int64>(ts);
+  if (hasQuote) message["quote"] = buildQuote(db, quoteMid);
+  if (quoted) quoted->commit();
 
   Json::Value out;
   out["message"] = message;
@@ -701,6 +796,11 @@ void initChat(sqlite3* db) {
       "last_mid INTEGER NOT NULL, PRIMARY KEY(uid,kind,target));",
       "CREATE TABLE IF NOT EXISTS read_state(uid INTEGER, kind TEXT, target INTEGER,"
       "last_mid INTEGER NOT NULL, PRIMARY KEY(uid,kind,target));",
+      "CREATE TABLE IF NOT EXISTS message_quotes("
+      "mid INTEGER NOT NULL,"
+      "quote_mid INTEGER NOT NULL,"
+      "PRIMARY KEY (mid), FOREIGN KEY(mid) REFERENCES messages(mid) ON DELETE CASCADE"
+      ");",
       // A single migration watermark keeps pre-upgrade history read.
       "INSERT OR IGNORE INTO read_state SELECT 0,'migration',0,COALESCE(MAX(mid),0) FROM messages;",
       "CREATE INDEX IF NOT EXISTS idx_msg_target ON messages(kind, target, mid);",

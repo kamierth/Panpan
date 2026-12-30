@@ -19,6 +19,7 @@
 #include "accounts.h"
 #include "chat.h"
 
+#include <cstdlib>
 #include <json/json.h>
 #include <sqlite3.h>
 
@@ -122,32 +123,6 @@ std::string trim(const std::string& s) {
   return s.substr(b, e - b);
 }
 
-// 保留前 maxCp 个 UTF-8 码点；不完整或非法序列即截断。
-std::string utf8Truncate(const std::string& s, int maxCp) {
-  int n = 0;
-  std::size_t i = 0;
-  const std::size_t len = s.size();
-  while (i < len && n < maxCp) {
-    const unsigned char c = static_cast<unsigned char>(s[i]);
-    std::size_t adv = 1;
-    if (c < 0x80) {
-      adv = 1;
-    } else if ((c & 0xE0) == 0xC0) {
-      adv = 2;
-    } else if ((c & 0xF0) == 0xE0) {
-      adv = 3;
-    } else if ((c & 0xF8) == 0xF0) {
-      adv = 4;
-    } else {
-      break;
-    }
-    if (i + adv > len) break;
-    i += adv;
-    ++n;
-  }
-  return s.substr(0, i);
-}
-
 // ---------- SQLite 工具 ----------
 
 struct Stmt {
@@ -245,6 +220,18 @@ void validateAvatar(const std::string& a) {
         "头像须为 default 或 data:image/jpeg;base64,... 且不超过 16000 字符");
 }
 
+// 实际生效的模型 ID：config.model 为空时按 provider 取默认（与 ai.cpp defaultModel 保持一致）。
+std::string effectiveModel(const std::string& provider, const std::string& model) {
+  if (!model.empty()) return model;
+  if (provider == "deepseek") {
+    const char* configured=std::getenv("DEEPSEEK_MODEL");
+    return configured && *configured ? configured : "deepseek-flash";
+  }
+  if (provider == "openai") return "gpt-5.4-mini";
+  if (provider == "gemini") return "gemini-helium";
+  return "";
+}
+
 // ---------- 各操作 ----------
 
 Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req) {
@@ -258,7 +245,7 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
               "COALESCE((SELECT CASE WHEN provider='doubao' AND lower(model) LIKE 'kimi%' THEN 'kimi' WHEN provider='doubao' AND (lower(model) LIKE 'glm%' OR lower(model) LIKE 'chatglm%') THEN 'glm' WHEN provider='doubao' AND lower(model) NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek'), "
               "display_name, "
               "COALESCE((SELECT provider FROM configs WHERE configs.cid=bots.cid),'deepseek'), "
-              "COALESCE((SELECT model FROM configs WHERE configs.cid=bots.cid),'deepseek-flash') "
+              "(SELECT model FROM configs WHERE configs.cid=bots.cid) "
               "FROM named_bots bots WHERE gid = ? ORDER BY bid");
   st.bindInt64(1, gid);
   while (st.step()) {
@@ -270,7 +257,8 @@ Json::Value listBots(sqlite3* db, const std::string& uid, const Json::Value& req
     b["provider"] = st.colText(3);
     const std::string rawProvider = st.colText(5);
     const std::string rawModel = st.colText(6);
-    b["supportsVision"] = ai::supportsVision(rawProvider, rawModel);
+    b["model"] = effectiveModel(rawProvider, rawModel);
+    b["supportsVision"] = ai::supportsVision(rawProvider, b["model"].asString());
     arr.append(std::move(b));
   }
 
@@ -295,8 +283,8 @@ Json::Value opAddBot(sqlite3* db, const std::string& uid, const Json::Value& req
 
   const std::string prompt = req.get("prompt", "").asString();
   const int promptLen = utf8Len(prompt);
-  if (promptLen < 1 || promptLen > kPromptMax)
-    throw std::invalid_argument("提示词需为 1-1500 字符");
+  if (promptLen < 0 || promptLen > kPromptMax)
+    throw std::invalid_argument("提示词不能超过 1500 字符");
 
   // cid 归属已由 gateway 校验，此处仅存空或已校验的配置 id。
   const std::string cid = req.get("cid", "").asString();
@@ -470,8 +458,8 @@ Json::Value opCreatePrivateBot(sqlite3* db, const std::string& uid,
 
   const std::string prompt = req.get("prompt", "").asString();
   const int promptLen = utf8Len(prompt);
-  if (promptLen < 1 || promptLen > kPromptMax)
-    throw std::invalid_argument("提示词需为 1-1500 字符");
+  if (promptLen < 0 || promptLen > kPromptMax)
+    throw std::invalid_argument("提示词不能超过 1500 字符");
 
   // cid 归属已由 gateway 校验，此处仅存空或已校验的配置 id。
   const std::string cid = req.get("cid", "").asString();
@@ -555,6 +543,7 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
   // 提问复用 chat 的 send：普通群以 "@名字 " 开头，私密群不带前缀。
   Json::Value sendReq;
   sendReq["op"] = "send";
+  if(req.isMember("replyTo")) sendReq["replyTo"]=req["replyTo"];
   sendReq["kind"] = "group";
   sendReq["target"] = std::to_string(gid);
   sendReq["text"] = priv ? text : ("@" + name + " " + text);
@@ -660,7 +649,6 @@ Json::Value botReply(sqlite3* db, const std::string& uid, const Json::Value& req
 
   std::string text = trim(answer);
   if (text.empty()) throw std::invalid_argument("机器人回复为空");
-  if (utf8Len(text) > kTextMaxLen) text = utf8Truncate(text, kTextMaxLen);
 
   {
     Stmt st(db, "SELECT uid FROM group_members WHERE gid = ? ORDER BY uid");

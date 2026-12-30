@@ -192,9 +192,7 @@ Rectangle {
                 color: minArea.containsMouse ? Theme.hoverSurface : "transparent"
                 Rectangle { anchors.centerIn: parent; width: 10; height: 1; color: Theme.textPrimary }
                 MouseArea { id: minArea; anchors.fill: parent; hoverEnabled: true; onClicked: root.targetWindow.showMinimized() }
-                ToolTip.visible: minArea.containsMouse
-                ToolTip.text: "最小化"
-                ToolTip.delay: 500
+                PanTip { visible: minArea.containsMouse; text: "最小化"; delay: 500 }
             }
 
             Rectangle {
@@ -226,9 +224,7 @@ Rectangle {
                     id: maxArea; anchors.fill: parent; hoverEnabled: true
                     onClicked: root.targetWindow.visibility === Window.Maximized ? root.targetWindow.showNormal() : root.targetWindow.showMaximized()
                 }
-                ToolTip.visible: maxArea.containsMouse
-                ToolTip.text: root.targetWindow.visibility === Window.Maximized ? "还原" : "最大化"
-                ToolTip.delay: 500
+                PanTip { visible: maxArea.containsMouse; text: root.targetWindow.visibility === Window.Maximized ? "还原" : "最大化"; delay: 500 }
             }
 
             Rectangle {
@@ -239,9 +235,7 @@ Rectangle {
                     iconColor: closeArea.containsMouse ? "#FFFFFF" : Theme.textPrimary
                 }
                 MouseArea { id: closeArea; anchors.fill: parent; hoverEnabled: true; onClicked: Qt.quit() }
-                ToolTip.visible: closeArea.containsMouse
-                ToolTip.text: "关闭"
-                ToolTip.delay: 500
+                PanTip { visible: closeArea.containsMouse; text: "关闭"; delay: 500 }
             }
         }
     }

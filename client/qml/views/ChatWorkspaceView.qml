@@ -98,6 +98,7 @@ Rectangle {
     property string warning: ""
     property string selectedText: ""
     property string selectedAuthor: ""
+    property string selectedMid:""
     property var selectedAttachment: null
     property var pendingImageAsk: null
     signal openRoleManagerRequested(string roleId)
@@ -145,7 +146,7 @@ Rectangle {
         property string glyph
         property string hint
         implicitWidth: 34; implicitHeight: 34; hoverEnabled: true
-        ToolTip.visible: hovered; ToolTip.text: hint; ToolTip.delay: 400
+        PanTip { visible: parent.hovered; text: parent.hint; delay: 400 }
         Accessible.name: hint
         background: Rectangle { radius: 9; color: t.hovered ? Theme.hoverSurface : "transparent" }
         contentItem: Item { LucideIcon { anchors.centerIn:parent; width:20;height:20; name:t.glyph; iconColor: t.hovered?Theme.accent:Theme.textSecondary } }
@@ -185,7 +186,7 @@ Rectangle {
         popup:Popup {
             y:choice.height+3;width:choice.width;padding:5;margins:8
             implicitHeight:Math.min(205,contentItem.implicitHeight+10)
-            contentItem:ListView {clip:true;implicitHeight:contentHeight;model:choice.delegateModel;currentIndex:choice.highlightedIndex;ScrollBar.vertical:ScrollBar{}}
+            contentItem:ListView {clip:true;boundsBehavior:Flickable.StopAtBounds;boundsMovement:Flickable.StopAtBounds;implicitHeight:contentHeight;model:choice.delegateModel;currentIndex:choice.highlightedIndex;ScrollBar.vertical:ScrollBar{}}
             background:Rectangle {radius:10;color:Theme.cardSurface;border.color:Theme.borderHairline}
         }
     }
@@ -248,7 +249,16 @@ Rectangle {
                 }
                 ListView {
                     Layout.fillHeight:true;Layout.fillWidth:true;Layout.leftMargin:8;Layout.rightMargin:8;clip:true;spacing:2
-                    model:store.sessions
+                    id:sidebar;objectName:"sessionList"
+                    boundsBehavior:Flickable.StopAtBounds
+                    property var rows:store.sessions
+                    onRowsChanged:Qt.callLater(syncRows)
+                    function syncRows(){
+                        let offset=contentY-originY
+                        model=rows
+                        forceLayout()
+                        contentY=originY+Math.max(0,Math.min(offset,contentHeight-height))
+                    }
                     delegate:ItemDelegate {
                         id:entry
                         required property var modelData
@@ -329,9 +339,7 @@ Rectangle {
                                         font.weight:Font.Medium
                                     }
                                 }
-                                ToolTip.visible:connHover.hovered
-                                ToolTip.text:connPill.ok?"已连接到服务端":"连接已断开，点击重连"
-                                ToolTip.delay:300
+                                PanTip { visible: connHover.hovered; text: connPill.ok?"已连接到服务端":"连接已断开，点击重连"; delay: 300 }
                                 HoverHandler {id:connHover;cursorShape:connPill.ok?Qt.ArrowCursor:Qt.PointingHandCursor}
                                 TapHandler {
                                     enabled:!connPill.ok
@@ -359,20 +367,31 @@ Rectangle {
                         TapHandler {onTapped:root.details()}
                     }
 
+                    RowLayout {
+                        visible:!demoMode && !!current && !root.group
+                        spacing:5
+                        Rectangle {implicitWidth:7;implicitHeight:7;radius:4;color:store.peerOnline===true?"#25B86C":Theme.textMuted}
+                        LabelText {text:store.peerOnline===true?"在线":store.peerOnline===false?"离线":"查询中";color:Theme.textSecondary;font.pixelSize:12}
+                    }
                     Tool {visible:root.privateAI && !demoMode && root.botList.length>0;glyph:"refresh";hint:"开启新话题（清空 AI 记忆）";onClicked:newTopicConfirm.open()}
                     Tool {visible:!!current;glyph:root.group&&!root.privateAI?"users":"info";hint:"会话详情";onClicked:root.details()}
                 }
                 Rectangle {width:parent.width;height:1;anchors.bottom:parent.bottom;color:Theme.borderSubtle}
             }
             ListView {
-                id:timeline
+                id:timeline;objectName:"messageList"
                 Layout.fillWidth:true;Layout.fillHeight:true;clip:true;topMargin:12;bottomMargin:12
                 cacheBuffer:1600
                 boundsBehavior:Flickable.StopAtBounds
                 maximumFlickVelocity:6000
                 flickDeceleration:3200
                 property real wheelTargetY:0
-                function jumpToEnd(){wheelAnim.stop();positionViewAtEnd()}
+                function jumpToEnd(){
+                    wheelAnim.stop()
+                    positionViewAtEnd()
+                    forceLayout()
+                    contentY= Math.max(originY-topMargin,originY+contentHeight-height+bottomMargin)
+                }
                 NumberAnimation {
                     id:wheelAnim
                     target:timeline
@@ -399,9 +418,33 @@ Rectangle {
                         event.accepted=true
                     }
                 }
-                model:store.activeMessages
-                onModelChanged:Qt.callLater(timeline.jumpToEnd)
-                onHeightChanged:Qt.callLater(()=>{if(timeline.atYEnd)timeline.jumpToEnd()})
+                property var rows:store.activeMessages
+                property string shownSession:""
+                property string session:store.activeSessionId
+                onRowsChanged:Qt.callLater(syncRows)
+                onSessionChanged:Qt.callLater(syncRows)
+                function syncRows(){
+                    let follow=session!==shownSession || !count || atYEnd
+                    let first=indexAt(1,contentY+1)
+                    let item=itemAtIndex(first)
+                    let mid=item?.modelData?.msgId
+                    let dy=item?contentY-item.y:0
+                    let offset=contentY-originY
+                    wheelAnim.stop()
+                    shownSession=session
+                    model=rows
+                    forceLayout()
+                    if(follow){jumpToEnd();Qt.callLater(timeline.jumpToEnd);return}
+                    let i=mid?rows.findIndex(m=>m.msgId===mid):-1
+                    if(i>=0){
+                        positionViewAtIndex(i,ListView.Beginning)
+                        forceLayout()
+                    }
+                    let anchor=i>=0?itemAtIndex(i):null
+                    contentY=anchor?anchor.y+dy:originY+offset
+                    returnToBounds()
+                }
+                onHeightChanged:if(atYEnd)Qt.callLater(timeline.jumpToEnd)
                 ScrollBar.vertical:ScrollBar {}
                 delegate:Item {
                     id:line
@@ -410,7 +453,7 @@ Rectangle {
                     width:ListView.view.width;height:bubble.height
                     MessageDelegate {
                         id:bubble;width:parent.width;index:line.index
-                        attachment:modelData.file||null
+                        quote:modelData.quote||null;attachment:modelData.file||null
                         onRetrieve:show=>{if(show)wire.preview(attachment);else{saveFile.attachment=attachment;saveFile.open()}}
                         msgId:modelData.msgId;msgKind:modelData.msgKind;senderName:modelData.senderName
                         senderAvatar:modelData.senderAvatar;photo:modelData.senderAvatarUrl;senderColor:modelData.senderColor
@@ -419,7 +462,7 @@ Rectangle {
                         groupedWithPrev:modelData.groupedWithPrev;groupedWithNext:modelData.groupedWithNext
                         onCopyRequested:txt=>backend.copyToClipboard(txt)
                         onContextMenuRequested:(x,y,raw,selection,author)=>{
-                            root.selectedText=selection||raw;root.selectedAuthor=author;root.selectedAttachment=modelData.file||null;actions.showAt(Overlay.overlay,x,y)
+                            root.selectedMid=modelData.msgId;root.selectedText=selection||raw;root.selectedAuthor=author;root.selectedAttachment=modelData.file||null;actions.showAt(Overlay.overlay,x,y)
                         }
                     }
                 }
@@ -449,15 +492,15 @@ Rectangle {
                             return
                         }
                         if(imgAtt.fid){
-                            store.sendMessage(txt,role,imgAtt.fid)
+                            store.sendMessage(txt,role,imgAtt.fid,composer.reply?.mid)
                             Qt.callLater(timeline.jumpToEnd)
                         }else if(imgAtt.localUrl){
                             if(!current)return
-                            root.pendingImageAsk={text:txt,roleId:role,kind:"group",target:current.targetId,name:imgAtt.name}
+                            root.pendingImageAsk={replyTo:composer.reply?.mid,text:txt,roleId:role,kind:"group",target:current.targetId,name:imgAtt.name}
                             wire.upload(imgAtt.localUrl,"group",current.targetId,true)
                         }
                     }else{
-                        store.sendMessage(txt,role,"")
+                        store.sendMessage(txt,role,"",composer.reply?.mid)
                         Qt.callLater(timeline.jumpToEnd)
                     }
                 }
@@ -535,15 +578,18 @@ Rectangle {
     }
     MessageMenu {
         id:actions
-        canAsk:!root.privateAI && root.botList.length>0
-        canAskImage:!root.privateAI && root.botList.length>0 && !!(root.selectedAttachment && root.selectedAttachment.image && root.selectedAttachment.fid)
+        picture:!!root.selectedAttachment?.image
+        onViewChosen:wire.preview(root.selectedAttachment)
+        onSaveChosen:{saveFile.attachment=root.selectedAttachment;saveFile.open()}
+        canAsk:!picture && !root.privateAI && root.botList.length>0
+        canAskImage: root.botList.length>0 && !!(root.selectedAttachment && root.selectedAttachment.image && root.selectedAttachment.fid)
         onCopyChosen:backend.copyToClipboard(root.selectedText)
-        onQuoteChosen:composer.insertQuote(root.selectedAuthor,root.selectedText)
+        onQuoteChosen:composer.insertQuote(root.selectedMid,root.selectedAuthor,root.selectedText,actions.picture)
         onAskChosen:composer.insertAiFollowup(root.selectedText)
         onAskImageChosen:{
             if(!root.selectedAttachment)return
             composer.pendingImage={fid:root.selectedAttachment.fid,name:root.selectedAttachment.name}
-            if(!composer.activeRole && root.botList.length>0){
+            if(!root.privateAI && !composer.activeRole && root.botList.length>0){
                 let chosen=root.botList.find(b=>b.supportsVision===true)||root.botList[0]
                 composer.setTargetRole(chosen)
             }
@@ -609,7 +655,7 @@ Rectangle {
             if(root.pendingImageAsk && image && kind===root.pendingImageAsk.kind && target===root.pendingImageAsk.target){
                 let p=root.pendingImageAsk
                 root.pendingImageAsk=null
-                store.sendMessage(p.text,p.roleId,fid)
+                store.sendMessage(p.text,p.roleId,fid,p.replyTo)
                 Qt.callLater(timeline.jumpToEnd)
             }
         }
@@ -619,7 +665,7 @@ Rectangle {
         function onUpdatedProfile(u){if(root.person?.userId===u.userId)root.person=u}
         function onContact(person){root.openPerson(person,"")}
         function onEntered(){root.panel="";search.clear()}
-        function onActiveSessionIdChanged(){root.pendingImageAsk=null}
+        function onActiveSessionIdChanged(){root.pendingImageAsk=null;actions.close();composer.reply=null}
         function onBotsChanged(){
             if(root.person?.isBot && root.panel==="person"){
                 let updated=store.bots.find(b=>b.id===root.person.id)
@@ -816,6 +862,12 @@ Rectangle {
                             Tool {glyph:"close";hint:"取消";onClicked:root.editingName=false}
                         }
                         LabelText {text:person?.isBot?(privateAI?"私聊 AI":"群聊 AI · 输入 @ 呼叫"):"个人号码  "+(person?.userId||"");Layout.alignment:Qt.AlignHCenter;color:Theme.textSecondary}
+                        LabelText {
+                            visible:!!person?.isBot && !demoMode
+                            text:"模型  "+(person?.model||"服务端默认")
+                            Layout.fillWidth:true;horizontalAlignment:Text.AlignHCenter
+                            wrapMode:Text.WrapAnywhere;font.pixelSize:12;color:Theme.textSecondary
+                        }
                         Rectangle {
                             id:memoryCard
                             visible:!!person?.isBot && !demoMode
@@ -971,10 +1023,10 @@ Rectangle {
                         Choice {id:botConfig;Layout.fillWidth:true;model:["服务端默认 · DeepSeek"].concat(root.savedConfigs.map(c=>c.name))}
                         Action {visible:!demoMode;text:"配置";Layout.fillWidth:false;Layout.preferredWidth:56;secondary:true;onClicked:root.openConfigs(true)}
                     }
-                    TextArea {id:prompt;Layout.fillWidth:true;Layout.preferredHeight:Math.min(120,root.height/6);clip:true;wrapMode:TextEdit.Wrap;placeholderText:"设定它的性格与说话方式";color:Theme.textPrimary;placeholderTextColor:Theme.textSecondary;background:Rectangle{radius:10;color:Theme.subtleSurface}}
+                    TextArea {id:prompt;Layout.fillWidth:true;Layout.preferredHeight:Math.min(120,root.height/6);clip:true;wrapMode:TextEdit.Wrap;placeholderText:"设定它的性格与说话方式（选填）";color:Theme.textPrimary;placeholderTextColor:Theme.textSecondary;background:Rectangle{radius:10;color:Theme.subtleSurface}}
                     LabelText {text:creatingPrivate?"每条文字消息和角色设定将发给模型服务商。":"全群可提问，调用使用群主的配置，回答全群可见。";wrapMode:Text.Wrap;Layout.fillWidth:true;font.pixelSize:12;color:Theme.textSecondary}
                     Action {text:creatingPrivate?"开始私聊":"添加到群聊";onClicked:{
-                        if(!botName.text.trim()||!prompt.text.trim()){warning="请填写名字与设定";return}
+                        if(!botName.text.trim()){warning="请填写 AI 名称";return}
                         if(demoMode){warning="请在联网模式添加";return}
                         let args={name:botName.text.trim(),prompt:prompt.text.trim(),avatar:botAvatar.startsWith("data:")?botAvatar:"default",cid:savedConfigs[botConfig.currentIndex-1]?.cid||""}
                         if(creatingPrivate)store.req("createPrivateBot",args,d=>{store.add(d.group,true);store.applyBots(store.activeSessionId,d.bots)})
