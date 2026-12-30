@@ -1,5 +1,6 @@
 #include <QFontDatabase>
 #include "live/bridge.h"
+#include "markdownstyle.h"
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -47,7 +48,9 @@ int main(int argc, char *argv[])
     FramelessWindowHelper framelessHelper;
 
     relay::Bridge bridge;
+    MarkdownStyle markdownStyle;
     QQmlApplicationEngine engine;
+    engine.rootContext()->setContextProperty("markdownStyle", &markdownStyle);
     engine.rootContext()->setContextProperty("wire",&bridge);
     engine.rootContext()->setContextProperty("demoMode",parser.isSet(captureOpt) || app.arguments().contains("--demo"));
     engine.rootContext()->setContextProperty(QStringLiteral("mockBackend"), &mockBackend);

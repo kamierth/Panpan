@@ -1,4 +1,5 @@
 import QtQuick
+import "ChatMarkdown.js" as Markdown
 import QtQuick.Layouts
 import "../theme"
 
@@ -34,18 +35,11 @@ Item {
 
     property string currentSelection: ""
 
-    readonly property bool hasCodeSegment: {
-        var list = root.segments ? root.segments : [];
-        for (var i = 0; i < list.length; ++i) {
-            if (list[i].type === "code")
-                return true;
-        }
-        return false;
-    }
-
-    readonly property int maxBubbleWidth: hasCodeSegment
-                                          ? Math.max(260, Math.min(580, Math.round(root.width * 0.76)))
-                                          : Math.max(220, Math.min(520, Math.round(root.width * 0.68)))
+    readonly property bool markdown: isAI && !attachment
+    readonly property var parts: markdown ? Markdown.blocks(rawText) : segments
+    readonly property bool hasCodeSegment: parts?.some(part=>part.type==="code") || false
+    readonly property int maxBubbleWidth: Math.max(100,Math.min(root.width-84,
+        markdown || hasCodeSegment ? Math.min(640,root.width*0.82) : Math.min(520,root.width*0.68)))
 
     // Measure natural single-line width for crisp shrink-wrapping
     TextMetrics {
@@ -204,7 +198,7 @@ Item {
                             Text {text:"另存为";color:Theme.accent;TapHandler{onTapped:root.retrieve(false)}}
                         }
                         TextEdit {
-                            visible: !root.hasCodeSegment
+                            visible: !root.markdown && !root.hasCodeSegment
                             Layout.fillWidth: true
                             readOnly: true
                             text: root.rawText
@@ -220,9 +214,10 @@ Item {
                             onSelectedTextChanged: root.currentSelection = selectedText
                         }
                         Repeater {
-                            model: root.hasCodeSegment ? root.segments : []
+                            model: root.markdown || root.hasCodeSegment ? root.parts : []
                             delegate: Loader {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 property var segData: modelData
                                 sourceComponent: segData.type === "code" ? codeComp : textComp
                             }
@@ -238,8 +233,17 @@ Item {
         TextEdit {
             width: parent ? parent.width : 200
             readOnly: true
-            text: segData ? segData.content : ""
-            textFormat: TextEdit.PlainText
+            readonly property bool formatted: segData?.type === "markdown"
+            textFormat: formatted ? TextEdit.MarkdownText : TextEdit.PlainText
+            text: formatted ? Markdown.safeText(segData.content) : (segData?.content || "")
+            readonly property color linkTint: Theme.accent
+            function updateLinks() {
+                if (formatted && typeof markdownStyle !== "undefined")
+                    markdownStyle.tintLinks(textDocument,linkTint)
+            }
+            Component.onCompleted: updateLinks()
+            onLinkTintChanged: Qt.callLater(updateLinks)
+            onLinkActivated: link=>{if (/^https?:\/\//i.test(link)) Qt.openUrlExternally(link)}
             wrapMode: TextEdit.Wrap
             font.family: Theme.fontUI
             font.pixelSize: Theme.textBase
@@ -258,6 +262,7 @@ Item {
             width: parent ? parent.width : 240
             language: segData ? segData.lang : "Code"
             codeText: segData ? segData.content : ""
+            onSelectionChanged: value=>root.currentSelection=value
             onCopyCode: function(code) { root.copyRequested(code); }
         }
     }

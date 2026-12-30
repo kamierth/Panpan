@@ -8,6 +8,7 @@ Rectangle {
     property string language: "Code"
     property string codeText: ""
 
+    signal selectionChanged(string value)
     signal copyCode(string text)
 
     property bool copiedFlash: false
@@ -106,6 +107,7 @@ Rectangle {
 
             TextEdit {
                 id: codeEdit
+                onSelectedTextChanged:root.selectionChanged(selectedText)
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: parent.top

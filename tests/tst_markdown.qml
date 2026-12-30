@@ -1,0 +1,53 @@
+import QtQuick
+import QtTest
+import "../client/qml/components"
+import "../client/qml/components/ChatMarkdown.js" as Markdown
+
+Item {
+    width: 640
+    height: 480
+    MessageDelegate {
+        id: message
+        width: parent.width
+        index: 0
+        msgId: "1"
+        msgKind: "ai"
+        senderName: "Panpan"
+        senderColor: "blue"
+        senderAvatar: "P"
+        msgTime: "12:00"
+        rawText: ""
+        targetRole: ""
+        segments: []
+        isOwn: false
+        groupedWithPrev: false
+        groupedWithNext: false
+    }
+
+    TestCase {
+        name: "Markdown"
+        when: windowShown
+        function test_fences() {
+            let parts = Markdown.blocks("开头\r\n````cpp\r\n  a < b\r\n```\r\n````\r\n结尾")
+            compare(parts.length,3)
+            compare(parts[1].lang,"cpp")
+            compare(parts[1].content,"  a < b\n```")
+            compare(Markdown.blocks("~~~js\nx")[0].content,"x")
+        }
+        function test_markup() {
+            let escaped = Markdown.safeText("<img src='x'> ![pic](x) `a < b`")
+            verify(!escaped.includes("<img"))
+            verify(!escaped.includes("!["))
+            verify(escaped.includes("`a < b`"))
+            message.rawText = "## 标题\n\n**重点**\n\n- 第一项\n- 第二项\n\n> 引用\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```cpp\nreturn 0;\n```"
+            tryVerify(()=>message.height>120)
+            compare(message.parts.length,6)
+            verify(message.hasCodeSegment)
+            message.width=330
+            verify(message.resolvedBubbleWidth<=246)
+            message.msgKind="human"
+            verify(!message.markdown)
+            verify(!message.hasCodeSegment)
+        }
+    }
+}

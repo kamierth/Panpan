@@ -12,6 +12,7 @@ qt_standard_project_setup()
 
 qt_add_executable(RelayChat WIN32
     main.cpp
+    markdownstyle.h
     live/bridge.cpp live/bridge.h
     window/framelesshelper.h
     window/framelesshelper.cpp
@@ -44,6 +45,7 @@ qt_add_resources(RelayChat "fluent_ui"
         qml/components/DesktopContextMenu.qml
         qml/components/CodeBlockItem.qml
         qml/components/RoleMentionPopup.qml
+        qml/components/ChatMarkdown.js
         qml/components/MessageDelegate.qml
         qml/components/ComposerBar.qml
         qml/views/JoinView.qml
