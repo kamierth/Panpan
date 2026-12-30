@@ -6,6 +6,48 @@ import "../theme"
 // Fluent 2 底线强调消息输入区域 —— 原生支持输入 @ 检索调用本地 AI 角色、Backspace 退格删标签、代码块快捷插入与中文 IME 防误发
 Rectangle {
     id: root
+
+    component EditAction: MenuItem {
+        id: actionRow
+        required property string glyph
+        required property string keys
+        implicitHeight: 32
+        leftPadding: 10
+        rightPadding: 10
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: actionRow.enabled && actionRow.highlighted ? Theme.hoverSurface : "transparent"
+        }
+        contentItem: RowLayout {
+            spacing: 9
+            opacity: actionRow.enabled ? 1 : 0.42
+            LucideIcon {
+                Layout.preferredWidth: 15
+                Layout.preferredHeight: 15
+                name: actionRow.glyph
+                iconColor: Theme.textSecondary
+            }
+            Text {
+                Layout.fillWidth: true
+                text: actionRow.text
+                color: Theme.textPrimary
+                font.family: Theme.fontUI
+                font.pixelSize: 13
+            }
+            Text {
+                text: actionRow.keys
+                color: Theme.textSecondary
+                font.family: Theme.fontUI
+                font.pixelSize: 11
+            }
+        }
+    }
+    component EditSeparator: MenuSeparator {
+        padding: 4
+        leftPadding: 9
+        rightPadding: 9
+        contentItem: Rectangle { implicitHeight: 1; color: Theme.borderHairline }
+    }
     Layout.fillWidth: true
     Layout.preferredHeight: innerFrame.implicitHeight + 22
     color: Theme.contentSurface
@@ -333,6 +375,29 @@ Rectangle {
 
                     TextArea.flickable: TextArea {
                         id: messageInput
+                        persistentSelection: editMenu.visible
+                        ContextMenu.menu: Menu {
+                            id: editMenu
+                            popupType: Popup.Item
+                            width: 182
+                            margins: 7
+                            padding: 5
+                            background: Rectangle {
+                                radius: Theme.radiusMd
+                                color: Theme.cardSurface
+                                border.color: Theme.borderHairline
+                            }
+                            readonly property bool hasSelection: messageInput.selectionStart !== messageInput.selectionEnd
+                            EditAction { text:"撤销"; glyph:"undo"; keys:"Ctrl+Z"; enabled:messageInput.canUndo; onTriggered:messageInput.undo() }
+                            EditAction { text:"重做"; glyph:"redo"; keys:"Ctrl+Y"; enabled:messageInput.canRedo; onTriggered:messageInput.redo() }
+                            EditSeparator {}
+                            EditAction { text:"剪切"; glyph:"cut"; keys:"Ctrl+X"; enabled:editMenu.hasSelection; onTriggered:messageInput.cut() }
+                            EditAction { text:"复制"; glyph:"copy"; keys:"Ctrl+C"; enabled:editMenu.hasSelection; onTriggered:messageInput.copy() }
+                            EditAction { text:"粘贴"; glyph:"paste"; keys:"Ctrl+V"; enabled:messageInput.canPaste; onTriggered:messageInput.paste() }
+                            EditAction { text:"删除"; glyph:"trash"; keys:"Del"; enabled:editMenu.hasSelection; onTriggered:messageInput.remove(messageInput.selectionStart,messageInput.selectionEnd) }
+                            EditSeparator {}
+                            EditAction { text:"全选"; glyph:"selectAll"; keys:"Ctrl+A"; enabled:messageInput.length>0; onTriggered:messageInput.selectAll() }
+                        }
                         placeholderText: !root.connected
                                          ? "连接已断开，重连后可继续发送消息…"
                                          : (root.activeRole

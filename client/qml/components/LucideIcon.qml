@@ -12,6 +12,11 @@ Item {
 
     function svgPathFor(n) {
         switch (n) {
+        case "undo": return "M9 5L3 11l6 6 M3 11h11a7 7 0 0 1 7 7v1"
+        case "redo": return "M15 5l6 6-6 6 M21 11H10a7 7 0 0 0-7 7v1"
+        case "cut": return "M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0 M8 8l13 13 M8 16L21 3"
+        case "paste": return "M9 3h6v4H9z M9 5H6q-2 0-2 2v12q0 2 2 2h12q2 0 2-2V7q0-2-2-2h-3 M8 12h8 M8 16h5"
+        case "selectAll": return "M7 3H4v3 M10 3h4 M17 3h3v3 M4 10v4 M20 10v4 M4 18v3h3 M10 21h4 M17 21h3v-3 M8 8h8v8H8z"
         case "image": return "M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2 M3 17l5-5 4 4 4-5 5 6 M10 8a1.5 1.5 0 1 0-3 0 1.5 1.5 0 1 0 3 0"
         case "file": return "M3 7V5q0-2 2-2h5l3 3h6q2 0 2 2v10q0 2-2 2H5q-2 0-2-2V7 M3 9h18"
         case "menu":
