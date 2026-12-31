@@ -4,7 +4,9 @@
 // 仅声明全局 namespace ai 的接口，供 server/main.cpp 调用。
 // 实现见 ai.cpp。
 
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -55,9 +57,11 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
 using Delta = std::function<void(const std::string&)>;
 bool submitMessages(std::vector<Message> messages,
                     std::function<void(bool, std::string)> done,
-                    Delta delta = {});
+                    Delta delta = {},
+                    std::shared_ptr<std::atomic_bool> cancel = {});
 bool submitConfiguredMessages(Config config, std::vector<Message> messages,
                               std::function<void(bool, std::string)> done,
-                              Delta delta = {});
+                              Delta delta = {},
+                              std::shared_ptr<std::atomic_bool> cancel = {});
 
 } // namespace ai

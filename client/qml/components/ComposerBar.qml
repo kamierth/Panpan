@@ -7,6 +7,9 @@ import "../theme"
 Rectangle {
     id: root
 
+    property var generations:[]
+    signal stopRequested(string mid)
+    onGenerationsChanged:if(generations.length<2)stopMenu.close()
     component EditAction: MenuItem {
         id: actionRow
         required property string glyph
@@ -519,6 +522,59 @@ Rectangle {
                     }
                 }
 
+                Button {
+                    id:stopButton;objectName:"stopGeneration"
+                    visible:root.generations.length>0
+                    Layout.alignment:Qt.AlignBottom
+                    Layout.preferredWidth:66;Layout.preferredHeight:30
+                    text:"停止";hoverEnabled:true
+                    Accessible.name:"停止生成"
+                    PanTip {visible:stopButton.hovered;text:"停止生成";delay:350}
+                    background:Rectangle {
+                        radius:Theme.radiusSm;color:stopButton.hovered?Theme.hoverSurface:Theme.cardSurface
+                        border.color:Theme.borderHairline
+                    }
+                    contentItem:Row {
+                        spacing:6
+                        Rectangle {anchors.verticalCenter:parent.verticalCenter;width:10;height:10;radius:2;color:Theme.textSecondary}
+                        Text {anchors.verticalCenter:parent.verticalCenter;text:"停止";font.family:Theme.fontUI;font.pixelSize:12;color:Theme.textPrimary}
+                    }
+                    onClicked:{
+                        if(root.generations.length===1)root.stopRequested(root.generations[0].mid)
+                        else stopMenu.open()
+                    }
+                    Popup {
+                        id:stopMenu;objectName:"stopMenu"
+                        x:stopButton.width-width;y:-height-6;width:210;padding:5;margins:6;focus:true
+                        height:Math.min(240,root.generations.length*34+10)+36
+                        background:Rectangle {color:Theme.cardSurface;border.color:Theme.borderHairline;radius:Theme.radiusMd}
+                        contentItem:ColumnLayout {
+                            spacing:2
+                            ListView {
+                                Layout.fillHeight:true;Layout.fillWidth:true;clip:true
+                                model:root.generations;boundsBehavior:Flickable.StopAtBounds
+                                ScrollBar.vertical:ScrollBar{}
+                                delegate:ItemDelegate {
+                                    id:task
+                                    required property var modelData
+                                    width:ListView.view.width;height:34;hoverEnabled:true
+                                    background:Rectangle {radius:6;color:task.hovered?Theme.hoverSurface:"transparent"}
+                                    contentItem:Text {
+                                        text:"停止 "+task.modelData.name+(root.generations.filter(q=>q.bid===task.modelData.bid).length>1?" · "+task.modelData.mid:"")
+                                        textFormat:Text.PlainText;color:Theme.textPrimary;font.family:Theme.fontUI;font.pixelSize:13;elide:Text.ElideRight
+                                    }
+                                    onClicked:{stopMenu.close();root.stopRequested(modelData.mid)}
+                                }
+                            }
+                            ItemDelegate {
+                                id:allTasks;Layout.fillWidth:true;Layout.preferredHeight:34;hoverEnabled:true
+                                background:Rectangle {radius:6;color:allTasks.hovered?Theme.hoverSurface:"transparent"}
+                                contentItem:Text {text:"全部停止";color:Theme.statusDanger;font.family:Theme.fontUI;font.pixelSize:13}
+                                onClicked:{stopMenu.close();for(let job of root.generations)root.stopRequested(job.mid)}
+                            }
+                        }
+                    }
+                }
                 // 发送按钮
                 Rectangle {
                     id: sendBtn

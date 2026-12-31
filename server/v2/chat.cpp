@@ -823,6 +823,10 @@ Json::Value opRecall(sqlite3* db,const std::string& uid,const Json::Value& req,
     Stmt del(db,sql);del.bindInt64(1,mid);del.exec();
   }
   if(group){
+    Stmt snapshots(db,"UPDATE bot_requests SET summary='',summarized_until_mid=clear_after_mid "
+                      "WHERE summarized_until_mid>=?1 AND clear_after_mid<?1 AND mid IN "
+                      "(SELECT mid FROM messages WHERE kind='group' AND target=?2)");
+    snapshots.bindInt64(1,mid);snapshots.bindInt64(2,target);snapshots.exec();
     Stmt clear(db,"UPDATE bot_memory SET summary='',summarized_until_mid=clear_after_mid "
                   "WHERE gid=? AND summarized_until_mid>=? AND clear_after_mid<?");
     clear.bindInt64(1,target);clear.bindInt64(2,mid);clear.bindInt64(3,mid);clear.exec();

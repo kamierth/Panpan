@@ -355,6 +355,15 @@ public:
     std::once_flag initFlag;
     std::unordered_map<std::int64_t,std::uint64_t> recallEpoch;
     std::atomic<bool> running{false};
+    struct Generation {
+        std::string asker,owner;
+        std::shared_ptr<std::atomic_bool> stopped;
+        std::shared_ptr<std::string> partial;
+        Json::Value info;
+        bool recalled=false;
+    };
+    // Owned by the DB worker. Only the atomic cancellation flag crosses threads.
+    std::unordered_map<std::string,Generation> generating;
 
     static Gateway& get() {
         static Gateway g;
@@ -515,7 +524,7 @@ private:
             op == "createPrivateBot" || op == "botAvatar" || op == "renameBot" || op == "deletePrivateBot";
         const bool configOp = op == "testConfig" || op == "configs" || op == "saveConfig" || op == "deleteConfig";
         const bool memoryOp = op == "botMemory" || op == "clearBotMemory" || op == "compactBot";
-        const bool presenceOp = op == "presence";
+        const bool presenceOp = op == "presence" || op == "stopBot";
         if (!configOp && !accountOp && !chatOp && !fileOp && !botOp && !memoryOp && !presenceOp) {
             sendError(t.conn, t.id, op, "未知操作");
             return;
@@ -527,6 +536,14 @@ private:
         }
 
         try {
+            if (op == "stopBot") {
+                auto it=generating.find(t.req.get("questionMid","").asString());
+                if(it==generating.end() || (it->second.owner!=uid && it->second.asker!=uid))
+                    throw std::invalid_argument("回复已结束或不能停止他人的回复");
+                it->second.stopped->store(true);
+                sendOk(t.conn,t.id,op,Json::Value(Json::objectValue));
+                return;
+            }
             if (op == "presence") {
                 Json::Value data;
                 data["online"] = online.isOnline(t.req.get("uid", "").asString());
@@ -610,10 +627,20 @@ private:
             }
 
             // history 返回前为 messages 数组补 file 字段。
-            if (op == "history" && data.isMember("messages"))
+            if (op == "history" && data.isMember("messages")) {
                 relay::attachFiles(db, data["messages"]);
-
+                relay::linkQuestions(db,data["messages"]);
+                if(t.req["kind"]=="group"){
+                    auto& active=data["generations"]=Json::Value(Json::arrayValue);
+                    for(const auto& [mid,g]:generating)
+                        if(g.info["gid"]==t.req["target"] && (uid==g.owner||uid==g.asker)) active.append(g.info);
+                }
+            }
             if(op=="recall"){
+                auto mid=t.req["mid"].asString();
+                auto it=generating.find(mid);
+                if(it!=generating.end()) it->second.stopped->store(true);
+                if(it!=generating.end()) it->second.recalled=true;
                 if(data.isMember("gid")) ++recallEpoch[parseId(data["gid"].asString())];
                 auto event=data;
                 event["type"]="recalled";
@@ -702,6 +729,7 @@ private:
         std::string text = t.req.isMember("text") && t.req["text"].isString()
                                ? t.req["text"].asString()
                                : std::string();
+        if (data.isMember("retryText")) text = data["retryText"].asString();
         if (trim(text).empty() && !imageFid.empty())
             text = "请查看并分析这张图片";
 
@@ -714,6 +742,8 @@ private:
             data.isMember("message") && data["message"].isMember("mid")
                 ? parseId(data["message"]["mid"].asString()) : 0;
 
+        const auto key=std::to_string(questionMid);
+        if(generating.count(key)) throw std::invalid_argument("该问题正在回复中");
         // 解析有效的 provider/model（同时用于 supportsVision 与头像回退）。
         const std::string cid = data.get("cid","").asString();
         ai::Config config;
@@ -751,6 +781,7 @@ private:
             messages.back().imageDataUrls.push_back(imageDataUrl);
 
         Json::Value resp = data;
+        resp.removeMember("retryText");
         resp.removeMember("owner");
         resp.removeMember("cid");
         resp.removeMember("prompt");    // 绝不把 prompt 暴露给客户端。
@@ -759,13 +790,20 @@ private:
         sendOk(t.conn, t.id, "askBot", resp);
 
         // 先广播提问（data.message 为提问消息，含发件人）。
-        if (resp.isMember("message"))
+        if (!data.isMember("retryText") && resp.isMember("message"))
             broadcast(resp["message"], recipients);
 
         auto conn = t.conn;
         const std::string id = t.id;
-        const Json::Value req = t.req;
-        auto push = [this, recipients, gid, bid, questionMid](const std::string& part) {
+        Json::Value req = t.req;
+        const auto asker=data["message"]["from"].asString();
+        const auto owner=data["owner"].asString();
+        req["asker"]=asker;
+        auto partial=std::make_shared<std::string>();
+        auto stopped=std::make_shared<std::atomic_bool>(false);
+        auto push = [this, recipients, gid, bid, questionMid, stopped, partial](const std::string& part) {
+            if (!part.empty() && stopped->load()) return;
+            if (!part.empty()) partial->append(part);
             Json::Value ev;
             ev["type"] = part.empty() ? "botStreamEnd" : "botDelta";
             ev["gid"] = std::to_string(gid);
@@ -796,16 +834,32 @@ private:
             }
         };
         bool accepted = cid.empty()
-                            ? ai::submitMessages(std::move(messages), callback, push)
+                            ? ai::submitMessages(std::move(messages), callback, push, stopped)
                             : ai::submitConfiguredMessages(
-                                  std::move(config), std::move(messages), callback, push);
-        if (!accepted)
+                                  std::move(config), std::move(messages), callback, push, stopped);
+        if(accepted) {
+            Json::Value info;
+            info["type"]="botStarted";
+            info["gid"]=std::to_string(gid);
+            info["bid"]=std::to_string(bid);
+            info["mid"]=key;
+            info["name"]=data["botName"];
+            info["asker"]=asker;
+            generating[key]={asker,owner,stopped,partial,info};
+            for(auto& c:online.collect({asker,owner})) sendJson(c,info);
+        }
+        else
             sendError(conn, t.id, "askBot", "AI 服务不可用或繁忙，请稍后重试");
     }
 
     // 工作线程处理 AI 回答：成功调 botReply 写入并广播；失败向发起方返回 error。
     void processBotReply(const Task& t) {
-        if (!t.botOk) {
+        auto entry=generating.extract(t.req["questionMid"].asString());
+        if(entry.empty()) return;
+        const auto& job=entry.mapped();
+        const bool stopped=job.stopped->load();
+        if(job.recalled){t.cancelStream();return;}
+        if (!t.botOk && !stopped) {
             t.cancelStream();
             sendError(t.conn, t.id, "askBot",
                       t.answer.empty() ? "AI 服务暂时不可用，请稍后重试" : t.answer);
@@ -813,10 +867,14 @@ private:
         }
         try {
             std::vector<std::string> recipients;
-            Json::Value msg = relay::botReply(db, t.botUid, t.req, t.answer, recipients);
+            auto request=t.req;
+            request["stopped"]=stopped;
+            std::string answer=stopped?*job.partial:t.answer;
+            if(stopped && trim(answer).empty())answer="已停止生成";
+            Json::Value msg = relay::botReply(db,t.botUid,request,answer,recipients);
             msg["message"]["questionMid"] = t.req["questionMid"];
             broadcast(msg["message"], recipients);
-            maybeAutoCompact(t.req);
+            if(!stopped) maybeAutoCompact(t.req);
         } catch (const std::invalid_argument& e) {
             t.cancelStream();
             sendError(t.conn, t.id, "askBot", e.what());

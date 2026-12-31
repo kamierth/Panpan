@@ -256,6 +256,7 @@ Item {
         refreshGroup()
         loadSessionPart("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
             for(let m of d.messages)receive(m,false)
+            for(let job of (d.generations||[]))trackGeneration(job)
             if(activeSessionId===sid)markVisible()
         })
     }
@@ -296,7 +297,7 @@ Item {
         let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
         let ai=Number(m.from)<0
         let sys=!!m.recalled||Number(m.from)===0
-        return {ts:Number(m.ts),recalled:!!m.recalled,senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,quote:m.quote||null,file:m.file||null}
+        return {questionMid:m.questionMid||"",botId:m.botId||"",asker:m.asker||"",stopped:!!m.stopped,ts:Number(m.ts),recalled:!!m.recalled,senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,quote:m.quote||null,file:m.file||null}
     }
     signal recalled(string mid)
     function applyRecall(mid,text,sender){
@@ -310,6 +311,10 @@ Item {
                     let notice=messageRow({mid,ts:r.ts,from:r.senderId,name:"系统",text,recalled:true})
                     if(sender===currentUserId&&r.isOwn&&!r.file)notice.editText=r.rawText
                     return notice
+                }
+                if(r.questionMid===mid){
+                    changed=true
+                    return Object.assign({},r,{questionMid:""})
                 }
                 if(r.quote?.mid===mid){
                     changed=true
@@ -369,6 +374,17 @@ Item {
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&!sys&&push)finishQuestion(sid,String(-Number(m.from)),m.questionMid)
     }
+    function trackGeneration(info){
+        if(questions.some(q=>q.mid===info.mid))return
+        questions=questions.concat([{sid:"group_"+info.gid,mid:info.mid,bid:info.bid,name:info.name,until:Date.now()+125000}])
+    }
+    function generate(args,name){
+        let requestId=req("askBot",args,d=>{
+            let mid=d.message?.mid
+            if(mid)questions=questions.map(v=>v.requestId===requestId?Object.assign({},v,{mid}):v)
+        })
+        if(requestId)questions=questions.concat([{requestId,sid:activeSessionId,bid:String(args.bid),name,until:Date.now()+125000}])
+    }
     function sendMessage(text,id,imageFid,replyTo){
         if(!activeSession)return
         text=text||""
@@ -384,11 +400,7 @@ Item {
             let args={gid:target,bid:id,text}
             if(replyTo)args.replyTo=String(replyTo)
             if(imageFid)args.imageFid=String(imageFid)
-            let requestId=req("askBot",args,d=>{
-                let q=questions.find(v=>v.requestId===requestId)
-                if(q)q.mid=d.message?.mid
-            })
-            if(requestId)questions=questions.concat([{requestId,sid:activeSessionId,bid:String(id),name,until:Date.now()+125000}])
+            generate(args,name)
         }else {
             let args={target,kind:activeSession.chatType==="group"?"group":"dm",text}
             if(replyTo)args.replyTo=String(replyTo)
@@ -446,9 +458,10 @@ Item {
                 return
             }
             if(msg.type==="recalled"){s.applyRecall(msg.mid,msg.text,msg.actor===msg.sender?msg.sender:"");return}
+            if(msg.type==="botStarted"){s.trackGeneration(msg);return}
             if(msg.type==="botDelta"){s.appendDelta(msg);return}
-            if(msg.type==="botStreamEnd"){s.endStream(msg.questionMid);return}
-            if(msg.type==="message"){s.endStream(msg.message.questionMid);s.receive(msg.message,true);return}
+            if(msg.type==="botStreamEnd"){s.endStream(msg.questionMid);s.questions=s.questions.filter(q=>q.mid!==msg.questionMid);return}
+            if(msg.type==="message"){if(msg.message.questionMid)s.questions=s.questions.filter(q=>q.mid!==msg.message.questionMid);s.endStream(msg.message.questionMid);s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
             s.settleLoad(msg.op,msg.id,msg.type==="error")
             if(msg.op==="searchMessages"&&cb&&msg.type==="error"){cb({error:msg.message});return}

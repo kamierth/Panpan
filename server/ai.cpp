@@ -16,6 +16,7 @@
 #include <json/json.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <csignal>
@@ -35,6 +36,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/mman.h>
@@ -108,6 +110,7 @@ constexpr std::size_t kMaxQueue = 16;           // 有限队列
 constexpr std::size_t kMaxOutput = 1u << 22;    // 单次输出上限 4 MiB
 constexpr int kTimeoutSec = 120;                // curl 总超时（秒）
 constexpr int kConnectTimeoutSec = 20;          // 连接超时（秒）
+constexpr int kCancelPollMs = 100;              // 取消轮询间隔（毫秒）
 
 // ---------- provider 白名单与端点 ----------
 
@@ -349,7 +352,9 @@ std::pair<bool, std::string> parseResponse(const std::string& body, bool hasImag
 
 // 执行一次真实请求。返回 (是否成功, 回答或中文安全提示)。
 std::pair<bool, std::string> callProvider(const Config& cfg,
-                                          const std::vector<Message>& msgs, const Delta& delta) {
+                                          const std::vector<Message>& msgs,
+                                          const Delta& delta,
+                                          const std::shared_ptr<std::atomic_bool>& cancel) {
   std::string customUrl, pinned;
   const char* endpoint = endpointFor(cfg.provider);
   if (cfg.provider=="custom") {
@@ -540,7 +545,7 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
       if (text.isString() && !text.asString().empty()) {
         auto part = text.asString();
         answer += part;
-        delta(part);
+        try { delta(part); } catch (...) {}  // 单次回调异常不影响后续流式
       }
       const auto& reason = choice["finish_reason"];
       if (reason.isString() && !reason.asString().empty()) {
@@ -550,8 +555,21 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
     } catch (...) { error = "AI 流式响应处理失败"; }
   };
 
+  bool canceled = false;
   char buf[8192];
   for (;;) {
+    if (cancel && cancel->load()) { canceled = true; break; }
+    pollfd pfd{};
+    pfd.fd = out[0];
+    pfd.events = POLLIN;
+    int pr = ::poll(&pfd, 1, kCancelPollMs);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      break;  // poll 出错
+    }
+    if (pr == 0) continue;  // 超时：重新检查取消标志
+    if (pfd.revents & POLLNVAL) break;
+    if (!(pfd.revents & (POLLIN | POLLHUP | POLLERR))) continue;
     ssize_t n = ::read(out[0], buf, sizeof(buf));
     if (n > 0) {
       response.append(buf, static_cast<std::size_t>(n));
@@ -568,6 +586,15 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
     if (n == 0) break;            // EOF
     if (errno == EINTR) continue; // 被信号打断
     break;                        // 读错误
+  }
+
+  if (canceled) {
+    ::kill(pid, SIGKILL);
+    ::close(out[0]);
+    out[0] = -1;
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    return {false, "已取消"};
   }
 
   if (overLimit) {
@@ -609,6 +636,7 @@ struct Job {
   std::vector<Message> messages;
   std::function<void(bool, std::string)> done;
   Delta delta{};
+  std::shared_ptr<std::atomic_bool> cancel{};
 };
 
 class Engine {
@@ -653,13 +681,24 @@ class Engine {
         queue_.pop_front();
       }
 
+      // 排队期间取消：出队即丢弃，不发起请求，仍恰好回调一次。
+      if (job.cancel && job.cancel->load()) {
+        if (job.done) {
+          try { job.done(false, "已取消"); } catch (...) {}
+        }
+        continue;
+      }
+
       std::pair<bool, std::string> result;
       try {
-        result = callProvider(job.config, job.messages, job.delta);
+        result = callProvider(job.config, job.messages, job.delta, job.cancel);
       } catch (...) {
         result = {false, "AI 服务异常，请稍后重试。"};
       }
-      if (job.done) job.done(result.first, result.second);
+      // 单次回调异常不影响工作线程与后续请求。
+      if (job.done) {
+        try { job.done(result.first, result.second); } catch (...) {}
+      }
     }
   }
 
@@ -723,8 +762,10 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
 
 bool submitMessages(std::vector<Message> messages,
                     std::function<void(bool, std::string)> done,
-                    Delta delta) {
+                    Delta delta,
+                    std::shared_ptr<std::atomic_bool> cancel) {
   if (!done) return false;
+  if (cancel && cancel->load()) return false;
   if (!ready()) return false;
 
   Config cfg;
@@ -735,21 +776,25 @@ bool submitMessages(std::vector<Message> messages,
   cfg.model = (model && *model) ? model : "deepseek-flash";
   cfg.effort = "default";
 
-  Job job{std::move(cfg), std::move(messages), std::move(done), std::move(delta)};
+  Job job{std::move(cfg), std::move(messages), std::move(done), std::move(delta),
+          std::move(cancel)};
   return engine().push(std::move(job));
 }
 
 bool submitConfiguredMessages(Config config, std::vector<Message> messages,
                               std::function<void(bool, std::string)> done,
-                              Delta delta) {
+                              Delta delta,
+                              std::shared_ptr<std::atomic_bool> cancel) {
   if (!done) return false;
+  if (cancel && cancel->load()) return false;
   if (config.key.empty()) return false;
   if (!safeHeaderValue(config.key)) return false;
   if (config.provider=="custom") validateBase(config.provider,config.baseUrl);
   else if (!endpointFor(config.provider)) return false;
   if (!curlAvailable()) return false;
 
-  Job job{std::move(config), std::move(messages), std::move(done), std::move(delta)};
+  Job job{std::move(config), std::move(messages), std::move(done), std::move(delta),
+          std::move(cancel)};
   return engine().push(std::move(job));
 }
 

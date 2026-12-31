@@ -98,6 +98,7 @@ Rectangle {
     property string warning: ""
     property string selectedText: ""
     property string selectedAuthor: ""
+    property var retryRow:null
     property bool recallAllowed:false
     property var historyRows:null
     property string highlighted:""
@@ -525,7 +526,13 @@ Rectangle {
                     id:line
                     required property var modelData
                     required property int index
-                    width:ListView.view.width;height:bubble.height
+                    width:ListView.view.width;height:bubble.height+(stopCaption.visible?22:0)
+                    LabelText {
+                        id:stopCaption
+                        visible:!!line.modelData.stopped&&line.modelData.rawText!=="已停止生成"
+                        anchors.top:bubble.bottom;anchors.left:parent.left;anchors.leftMargin:65
+                        text:"已停止生成";font.pixelSize:12;color:Theme.textMuted
+                    }
                     Rectangle {
                         anchors.fill:parent;color:Theme.accentSoftBg
                         opacity:root.highlighted===line.modelData.msgId?1:0
@@ -544,6 +551,7 @@ Rectangle {
                         groupedWithPrev:modelData.groupedWithPrev;groupedWithNext:modelData.groupedWithNext
                         onCopyRequested:txt=>backend.copyToClipboard(txt)
                         onContextMenuRequested:(x,y,raw,selection,author)=>{
+                            root.retryRow=modelData
                             root.recallAllowed=!demoMode && modelData.msgKind!=="system" &&
                                 (modelData.isOwn ? Date.now()+store.clockOffset-modelData.ts<120000 : root.owner&&!root.privateAI)
                             root.selectedMid=modelData.msgId;root.selectedText=selection||raw;root.selectedAuthor=author;root.selectedAttachment=modelData.file||null;actions.showAt(Overlay.overlay,x,y)
@@ -566,6 +574,8 @@ Rectangle {
             LabelText {visible:store.aiThinking&&!timeline.streams.length;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
                 id:composer
+                generations:demoMode?[]:store.currentQuestions.filter(q=>!!q.mid)
+                onStopRequested:mid=>store.req("stopBot",{questionMid:mid})
                 allowImages:true;allowFiles:!root.privateAI
                 targetSupportsVision: root.privateAI
                                       ? (root.botList.length > 0 ? root.botList[0].supportsVision !== false : true)
@@ -781,6 +791,15 @@ Rectangle {
     }
     MessageMenu {
         id:actions
+        canRetry:!demoMode&&root.retryRow?.msgKind==="ai"&&!!root.retryRow.questionMid&&
+                 (root.owner||root.retryRow.asker===store.currentUserId)&&
+                 store.bots.some(b=>b.id===root.retryRow.botId)&&
+                 !store.currentQuestions.some(q=>q.mid===root.retryRow.questionMid)
+        onRetryChosen:{
+            let row=root.retryRow
+            root.backToLatest()
+            store.generate({gid:current.targetId,bid:row.botId,retryMid:row.questionMid},row.senderName)
+        }
         canRecall:root.recallAllowed
         onRecallChosen:store.req("recall",{mid:root.selectedMid})
         picture:!!root.selectedAttachment?.image
@@ -878,6 +897,7 @@ Rectangle {
                 root.historyRows=root.historyRows.map(r=>{
                     if(r.msgId===mid)return store.activeMessages.find(v=>v.msgId===mid)||
                         store.messageRow({mid,ts:r.ts,from:"0",name:"系统",text:"该消息已撤回",recalled:true})
+                    if(r.questionMid===mid)return Object.assign({},r,{questionMid:""})
                     return r.quote?.mid===mid?Object.assign({},r,{quote:null}):r
                 })
             }

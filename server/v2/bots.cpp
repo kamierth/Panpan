@@ -529,6 +529,30 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
     cid = st.colText(3);
   }
 
+  if (req.isMember("retryMid")) {
+    const auto mid = parseId(req["retryMid"].asString());
+    Stmt q(db,"SELECT m.text,r.prefix,r.image,m.name,c.name,substr(c.text,1,150),m.sender,r.prompt FROM bot_requests r "
+              "JOIN messages m ON m.mid=r.mid LEFT JOIN message_quotes x ON x.mid=m.mid "
+              "LEFT JOIN messages c ON c.mid=x.quote_mid AND c.sender<>0 "
+              "WHERE r.mid=? AND r.bid=? AND (m.sender=? OR ?=?) AND m.recalled=0 AND m.kind='group' AND m.target=?");
+    q.bindInt64(1,mid); q.bindInt64(2,bid); q.bindInt64(3,me); q.bindInt64(4,me); q.bindInt64(5,owner); q.bindInt64(6,gid);
+    if (!q.step()) throw std::invalid_argument("该提问无法重新生成");
+    Json::Value out;
+    auto& m=out["message"];
+    m["mid"]=std::to_string(mid); m["name"]=q.colText(3); m["from"]=std::to_string(q.colInt64(6));
+    if (!q.colText(4).empty()) {
+      m["quote"]["name"]=q.colText(4);
+      m["quote"]["text"]=q.colText(5);
+    }
+    out["retryText"]=q.colText(0).substr(q.colInt64(1));
+    out["imageFid"]=q.colText(2);
+    out["prompt"]=q.colText(7); out["botName"]=name; out["cid"]=cid; out["owner"]=std::to_string(owner);
+    Stmt users(db,"SELECT uid FROM group_members WHERE gid=?");
+    users.bindInt64(1,gid);
+    while(users.step()) recipients.push_back(std::to_string(users.colInt64(0)));
+    return out;
+  }
+
   const std::string imageFid = trim(req.get("imageFid", "").asString());
   if (!imageFid.empty() && !isDigits(imageFid))
     throw std::invalid_argument("图片参数格式错误");
@@ -548,6 +572,14 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
   sendReq["target"] = std::to_string(gid);
   sendReq["text"] = priv ? text : ("@" + name + " " + text);
   Json::Value sent = chat(db, uid, sendReq, recipients);
+  // Snapshot the memory boundary and summary, not the raw conversation or keys.
+  Stmt link(db,"INSERT INTO bot_requests SELECT ?1,?2,?3,?4,?5,"
+               "coalesce(b.summary,''),coalesce(b.summarized_until_mid,0),coalesce(b.clear_after_mid,0) "
+               "FROM (SELECT 1) LEFT JOIN bot_memory b ON b.gid=?6 AND b.bid=?2");
+  link.bindInt64(1,parseId(sent["message"]["mid"].asString()));
+  link.bindInt64(2,bid); link.bindInt64(3,priv?0:name.size()+2);
+  link.bindText(4,imageFid); link.bindText(5,prompt); link.bindInt64(6,gid); link.exec();
+  sent["message"]["botId"]=std::to_string(bid);
 
   Json::Value out;
   out["message"] = sent["message"];
@@ -562,8 +594,31 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
 
 }  // namespace
 
+void linkQuestions(sqlite3* db, Json::Value& rows) {
+  for (auto& m:rows) {
+    if (m["kind"]!="group" || m.get("recalled",false).asBool()) continue;
+    Stmt state(db,"SELECT stopped FROM bot_answers WHERE mid=?");
+    state.bindInt64(1,parseId(m["mid"].asString()));
+    if(state.step()) m["stopped"]=bool(state.colInt64(0));
+    Stmt q(db,"SELECT r.mid,r.bid,s.sender FROM bot_requests r JOIN messages s ON s.mid=r.mid "
+              "WHERE r.mid=COALESCE((SELECT question FROM bot_answers WHERE mid=?),?) AND s.sender>0 AND s.recalled=0");
+    auto id=parseId(m["mid"].asString());
+    q.bindInt64(1,id); q.bindInt64(2,id);
+    if(q.step()){
+      m["botId"]=std::to_string(q.colInt64(1));
+      m["asker"]=std::to_string(q.colInt64(2));
+      if(id!=q.colInt64(0)) m["questionMid"]=std::to_string(q.colInt64(0));
+    }
+  }
+}
+
 void initBots(sqlite3* db) {
   const char* sqls[] = {
+      "CREATE TABLE IF NOT EXISTS bot_requests(mid INTEGER PRIMARY KEY REFERENCES messages(mid) ON DELETE CASCADE,"
+      "bid INTEGER NOT NULL,prefix INTEGER NOT NULL,image TEXT NOT NULL,prompt TEXT NOT NULL,"
+      "summary TEXT NOT NULL,summarized_until_mid INTEGER NOT NULL,clear_after_mid INTEGER NOT NULL);",
+      "CREATE TABLE IF NOT EXISTS bot_answers(mid INTEGER PRIMARY KEY REFERENCES messages(mid) ON DELETE CASCADE,"
+      "question INTEGER NOT NULL REFERENCES bot_requests(mid) ON DELETE CASCADE,stopped INTEGER NOT NULL);",
       "CREATE TABLE IF NOT EXISTS bots ("
       "bid INTEGER PRIMARY KEY AUTOINCREMENT,"
       "gid INTEGER NOT NULL,"
@@ -671,10 +726,18 @@ Json::Value botReply(sqlite3* db, const std::string& uid, const Json::Value& req
     ins.bindInt64(6, ts);
     ins.exec();
     mid = sqlite3_last_insert_rowid(db);
+    Stmt link(db,"INSERT INTO bot_answers VALUES(?,?,?)");
+    link.bindInt64(1,mid);
+    link.bindInt64(2,parseId(req["questionMid"].asString()));
+    link.bindInt64(3,req["stopped"].asBool());
+    link.exec();
     tx.commit();
   }
 
   Json::Value message;
+  message["stopped"]=req["stopped"];
+  message["asker"]=req["asker"];
+  message["botId"]=std::to_string(bid);
   message["mid"] = std::to_string(mid);
   message["kind"] = "group";
   message["target"] = std::to_string(gid);

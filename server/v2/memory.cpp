@@ -252,8 +252,8 @@ std::vector<ai::Message> assembleContext(sqlite3* db, sqlite3_int64 gid,
   sqlite3_int64 summarizedUntil = 0, clearAfter = 0;
   {
     Stmt st(db, "SELECT summary, summarized_until_mid, clear_after_mid "
-                "FROM bot_memory WHERE gid = ? AND bid = ?");
-    st.bindInt64(1, gid);
+                "FROM bot_requests WHERE mid=? AND bid=?");
+    st.bindInt64(1, questionMid);
     st.bindInt64(2, bid);
     if (st.step()) {
       summary = st.colText(0);
