@@ -5,3 +5,25 @@ __pycache__/
 
 *.sqlite3*
 
+
+# Local runtime data and credentials
+/uploads/
+/图片/
+/.superpowers/
+/docs/superpowers/
+*.sqlite*
+*.db
+*.db-*
+*.pem
+*.key
+
+# IDE and generated files
+.vs/
+.idea/
+.qtcreator/
+*.user
+*.pyc
+.cache/
+cmake-build-*/
+Thumbs.db
+.DS_Store

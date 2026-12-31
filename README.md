@@ -1,14 +1,32 @@
+<img src="client/qml/assets/brand/icon.png" width="80" alt="Panpan">
+
 # Panpan
 
-Panpan 是用 Qt Quick 编写的桌面聊天软件。你可以通过个人号码私聊，通过群号加入群聊，发送文字、图片与文件。AI 私聊目前仅支持文字。群主可以为群聊添加带自定义头像和性格的 AI。成员输入 @ 选择 AI 提问，群内所有人都能看到回答。
+Panpan 是一款支持自定义 AI 角色的桌面聊天软件。你可以用个人号码找到朋友，创建群聊，或让不同性格的 AI 加入对话。
 
-## 本机启动
+- **日常聊天**　私聊、群聊、在线状态、未读提醒、消息引用、图片与文件传输。
+- **AI 对话**　创建私人 AI，在群里 @ 指定角色，查看 Markdown 与代码块，向支持视觉的模型发送图片。
+- **角色和记忆**　自定义名字、头像和性格，保留对话上下文，也可以开启新话题。
+- **模型接入**　支持多家服务商预设及自定义 OpenAI 兼容接口。
 
-先按下文启动服务端，再打开 `build/desktop-v4/Panpan.exe`。第一次使用请注册并记下个人号码。打开两个窗口分别登录不同账号即可互聊。只看界面可加参数 `--demo`，其中的账号和消息都是示例。
+## 项目结构
 
-### 重新构建桌面端
+| 目录 | 内容 |
+| --- | --- |
+| [client](client/) | Windows 桌面端，使用 Qt 6、QML 和 Qt WebSockets |
+| [server](server/) | Linux 服务端，使用 C++20、Drogon 和 SQLite |
+| [docs](docs/) | 账号、会话和附件等基础协议 |
+| [tests](tests/README.md) | 功能测试与独立测试库使用说明 |
 
-在项目根目录打开 PowerShell。也可以直接用 Qt Creator 打开 client/CMakeLists.txt 并选择 Qt 6.12.1 MinGW 64 位套件。
+## 快速开始
+
+仅体验界面时，构建客户端后运行 `build/desktop-v4/Panpan.exe --demo`。示例数据在本地展示，无需启动服务端或配置 API 密钥。
+
+使用真实账号时，先启动服务端，再运行 `build/desktop-v4/Panpan.exe`。首次注册请记下个人号码。可以打开两个窗口分别登录不同账号，测试私聊和群聊。
+
+### 构建桌面端（Windows）
+
+以下示例使用 Qt 6.12.1 MinGW 64 位，需安装 Qt Quick、Quick Controls 和 WebSockets。请按安装位置调整路径，在项目根目录打开 PowerShell。也可以直接用 Qt Creator 打开 client/CMakeLists.txt 并选择 Qt 6.12.1 MinGW 64 位套件。
 
 ```powershell
 $env:Path = "D:/Qt/Tools/mingw1510_64/bin;D:/Qt/Tools/Ninja;D:/Qt/Tools/CMake_64/bin;D:/Qt/6.12.1/mingw_64/bin;$env:Path"
@@ -21,20 +39,19 @@ windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-syst
 
 ### 启动服务端
 
-在 Windows PowerShell 进入本项目目录，使用本机 WSL Ubuntu 和已安装的 Drogon 构建。需要 C++20、CMake、Drogon、JsonCpp、curl。本机的依赖位于 Ubuntu 主目录的 coderound-i1/prefix 和 coderound-i1/libs/usr，其他机器请配置 CMAKE_PREFIX_PATH。
+在 Ubuntu 或 WSL Ubuntu 中准备 C++20 编译器、CMake、Drogon、JsonCpp、SQLite3、libsodium 和 curl。依赖安装在自定义目录时，请设置 `CMAKE_PREFIX_PATH`。在项目根目录运行以下命令。
 
-```powershell
-$env:WSLENV = (@($env:WSLENV,'DEEPSEEK_API_KEY/u','DEEPSEEK_MODEL/u') -ne '') -join ':'
-wsl.exe -e bash run.sh
+```bash
+bash run.sh
 ```
 
-若 WSL 直连 DeepSeek 超时，且本机可信 HTTP 代理仍监听 127.0.0.1:7890，可把上面最后一行改为 `wsl.exe -e env https_proxy=http://127.0.0.1:7890 bash run.sh`。
+脚本默认在 `~/relaychat-build` 构建并启动服务端，客户端连接 `ws://127.0.0.1:8090/v2/ws`。普通聊天无需密钥。使用服务端默认 DeepSeek 配置时，可在启动前设置 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
 
 ## AI 私聊和模型设置
 
 桌面端登录后，打开左下角设置 → AI 设置 → AI 调用接口设置，选择 DeepSeek、OpenAI、Gemini 或豆包（火山方舟），在服务商官网申请密钥并填入。模型 ID 可以自行修改，思考程度建议先用模型默认。默认 DeepSeek 选项继续读取服务端环境变量，原有群 AI 也沿用此方式。
 
-点击左侧加号 → 创建 AI 私聊，或由群主在群聊资料添加 AI。选择已保存配置，填写角色设定。私聊直接发送文字，群聊输入 @。AI 每次只收到本次问题和角色设定，不读取历史和附件。调用费由配置所有者承担。创建者点开 AI 资料可更换头像。
+点击左侧加号 → 创建 AI 私聊，或由群主在群聊资料添加 AI。选择已保存配置，按需填写角色设定。私聊直接发送文字，群聊输入 @。提问内容、角色设定、相关上下文和用于识图的图片可能会发送至所选服务商，请避免提交敏感信息。调用费由配置所有者承担。创建者点开 AI 资料可更换头像。
 
 服务端将密钥保存在 WSL 用户目录下独立的 .relaychat-keys.sqlite3 文件（0600，未加密）。请勿分享密钥库。只恢复聊天数据库时需重新填写密钥。自定义服务商支持 OpenAI Chat Completions 兼容接口，填写配置名称、HTTPS Base URL、模型 ID 和密钥。仅支持可直连的公网 IPv4 域名和默认 443 端口。更改地址需要重填密钥。火山方舟预设豆包、Kimi 和 GLM，也可手填模型或接入点 ID。
 
@@ -42,12 +59,12 @@ wsl.exe -e bash run.sh
 
 1. 左下角点头像设置昵称和照片。左侧搜索框可以筛选会话、按个人号码查人或按群号查群。右侧的加号用于建群。
 2. 群主点聊天区右上角打开群聊资料，复制群号发给好友。好友搜索该号码，确认群名后加入。点群成员可以查看资料，点真人可发起私聊。
-3. 群主点击「添加 AI」，选择头像，填写名字与性格，例如「小满，喜欢露营，回答简短自然」。输入 @ 后选小满，问「周末野餐带什么？」。提问时仅发送本次问题及角色指令给 DeepSeek，模型可能复述指令，请勿在角色说明里写秘密。
+3. 群主点击「添加 AI」，选择头像，填写名字与性格，例如「小满，喜欢露营，回答简短自然」。输入 @ 后选小满，问「周末野餐带什么？」。模型可能复述指令，请勿在角色说明里写秘密。
 4. 点图片或文件按钮发送非空附件，单个最大 8 MiB。接收人可查看图片或另存为。只有对应私聊双方或群成员能读取附件。
 
 ## 数据与范围
 
-本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。桌面协议见 [V2.md](V2.md) 和 [V3.md](V3.md)。
+本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。桌面协议见 [V2.md](docs/V2.md) 和 [V3.md](docs/V3.md)。
 
 应用图标和坐姿熊猫吉祥物原图位于 client/qml/assets/brand，真人默认头像使用吉祥物。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。
 
