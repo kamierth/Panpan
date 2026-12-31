@@ -4,9 +4,7 @@
 // 设计要点：
 //   * 最多 2 并发、有限队列（16），提交非阻塞，失败返回 false 不回调，
 //     成功后后台恰好回调一次。
-//   * 通过 posix_spawnp 调用系统可执行程序 curl（无 shell），不依赖 libcurl。
-//   * 密钥与请求正文经匿名管道传入 curl（/proc/self/fd/<n>），不落盘、
-//     不出现在命令行；子进程环境中剔除各 AI 服务商的密钥变量。
+//   * 每个工作线程复用 libcurl 连接，请求头和正文只在进程内传递。
 //   * 密钥经严格校验，杜绝请求头注入（CR/LF 等控制字符被拒绝）。
 //   * 内置端点固定，自定义端点限制为公网 HTTPS。
 //   * 超时与输出上限、忽略 SIGPIPE、错误仅返回中文安全提示。
@@ -35,15 +33,7 @@
 #include <utility>
 #include <vector>
 
-#include <fcntl.h>
-#include <poll.h>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/mman.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-extern char** environ;
+#include "ai_http.hpp"
 
 namespace ai {
 void validateBase(const std::string& provider, const std::string& base) {
@@ -108,10 +98,6 @@ std::string resolvePublic(const std::string& base) {
 constexpr int kWorkers = 2;                     // 最多并发
 constexpr std::size_t kMaxQueue = 16;           // 有限队列
 constexpr std::size_t kMaxOutput = 1u << 22;    // 单次输出上限 4 MiB
-constexpr int kTimeoutSec = 120;                // curl 总超时（秒）
-constexpr int kConnectTimeoutSec = 20;          // 连接超时（秒）
-constexpr int kCancelPollMs = 100;              // 取消轮询间隔（毫秒）
-
 // ---------- provider 白名单与端点 ----------
 
 // 固定 https 端点，仅允许这三个 provider，任何其他值返回 nullptr。
@@ -134,46 +120,6 @@ std::string defaultModel(const std::string& provider) {
 
 // ---------- 基础工具 ----------
 
-bool writeAll(int fd, const char* data, std::size_t len) {
-  std::size_t off = 0;
-  while (off < len) {
-    ssize_t n = ::write(fd, data + off, len - off);
-    if (n < 0) {
-      if (errno == EINTR) continue;
-      return false;
-    }
-    off += static_cast<std::size_t>(n);
-  }
-  return true;
-}
-
-// 检查 PATH 中是否存在可执行的 curl（结果缓存）。
-bool curlAvailable() {
-  static bool result = false;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    const char* path = std::getenv("PATH");
-    if (!path) return;
-    std::string p(path);
-    std::size_t start = 0;
-    while (start <= p.size()) {
-      std::size_t end = p.find(':', start);
-      std::string dir =
-          p.substr(start, end == std::string::npos ? std::string::npos : end - start);
-      if (!dir.empty()) {
-        std::string cand = dir + "/curl";
-        if (::access(cand.c_str(), X_OK) == 0) {
-          result = true;
-          return;
-        }
-      }
-      if (end == std::string::npos) break;
-      start = end + 1;
-    }
-  });
-  return result;
-}
-
 // 请求头注入防护：密钥将进入 "Authorization: Bearer <key>" 头，
 // 必须不含 CR/LF 及任何控制字符，否则拒绝（不泄漏、不发送）。
 bool safeHeaderValue(const std::string& s) {
@@ -181,33 +127,6 @@ bool safeHeaderValue(const std::string& s) {
     if (c == '\r' || c == '\n' || c == '\0' || c < 0x20) return false;
   }
   return true;
-}
-
-// 传给 curl 子进程的环境：剔除各 AI 服务商的密钥变量（密钥仅经管道进入请求头）。
-bool isKeyEnvVar(const char* var) {
-  static const char* kKeys[] = {
-      "DEEPSEEK_API_KEY=", "OPENAI_API_KEY=", "GEMINI_API_KEY=", "GOOGLE_API_KEY=", "HUOSHAN_API_KEY=", "ARK_API_KEY="};
-  for (const char* p : kKeys) {
-    if (std::strncmp(var, p, std::strlen(p)) == 0) return true;
-  }
-  return false;
-}
-
-char** childEnviron() {
-  static std::vector<std::string> storage;
-  static std::vector<char*> ptrs;
-  static std::once_flag once;
-  std::call_once(once, [] {
-    for (char** e = environ; e && *e; ++e) {
-      const char* var = *e;
-      if (var && isKeyEnvVar(var)) continue;
-      storage.emplace_back(var ? var : "");
-    }
-    ptrs.reserve(storage.size() + 1);
-    for (std::string& s : storage) ptrs.push_back(s.data());
-    ptrs.push_back(nullptr);
-  });
-  return ptrs.data();
 }
 
 // 根据 provider + effort 在请求体中写入思考/推理强度相关字段。
@@ -381,136 +300,6 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
   std::string header = "Authorization: Bearer ";
   header += resolved.key;
 
-  int hdr[2] = {-1, -1};   // 请求头（含密钥）管道
-  int out[2] = {-1, -1};   // 响应输出管道
-  int bodyFd = -1;         // 请求正文：memfd 或管道写端
-  int bodyReadFd = -1;     // 子进程经 /proc/self/fd/<bodyReadFd> 读取
-  bool bodyIsPipe = false;
-  posix_spawn_file_actions_t fa;
-  bool faInit = false;
-  pid_t pid = -1;
-
-  auto closeAll = [&]() {
-    for (int fd : {hdr[0], hdr[1], out[0], out[1]}) {
-      if (fd >= 0) ::close(fd);
-    }
-    if (bodyFd >= 0) ::close(bodyFd);
-    if (bodyReadFd >= 0 && bodyReadFd != bodyFd) ::close(bodyReadFd);
-    if (faInit) posix_spawn_file_actions_destroy(&fa);
-  };
-
-  // 请求正文优先用匿名 memfd（无 64 KiB 管道缓冲上限，适合多轮大正文），
-  // 失败回退到管道；密钥与正文始终在内存中，绝不落盘。
-  bodyFd = ::memfd_create("relay_ai_body", MFD_CLOEXEC);
-  if (bodyFd >= 0) {
-    // 去掉 CLOEXEC，使 curl 子进程能经 /proc/self/fd/<bodyFd> 读取该 fd。
-    int fl = ::fcntl(bodyFd, F_GETFD);
-    if (fl >= 0) ::fcntl(bodyFd, F_SETFD, fl & ~FD_CLOEXEC);
-    bodyReadFd = bodyFd;
-  } else {
-    int p[2] = {-1, -1};
-    if (::pipe(p) != 0) {
-      closeAll();
-      return {false, "AI 服务启动失败，请稍后重试。"};
-    }
-    bodyFd = p[1];
-    bodyReadFd = p[0];
-    bodyIsPipe = true;
-  }
-
-  if (::pipe(hdr) != 0 || ::pipe(out) != 0) {
-    closeAll();
-    return {false, "AI 服务启动失败，请稍后重试。"};
-  }
-
-  if (posix_spawn_file_actions_init(&fa) != 0) {
-    closeAll();
-    return {false, "AI 服务启动失败，请稍后重试。"};
-  }
-  faInit = true;
-
-  // 子进程：stdout -> 输出管道；stderr -> /dev/null；关闭输入写端。
-  // 读端（hdr[0]、bodyReadFd）保留在子进程中，curl 通过 /proc/self/fd/<n> 读取。
-  posix_spawn_file_actions_adddup2(&fa, out[1], STDOUT_FILENO);
-  posix_spawn_file_actions_addclose(&fa, out[1]);
-  posix_spawn_file_actions_addclose(&fa, out[0]);
-  posix_spawn_file_actions_addopen(&fa, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-  posix_spawn_file_actions_addclose(&fa, hdr[1]);
-  if (bodyIsPipe) posix_spawn_file_actions_addclose(&fa, bodyFd);
-
-  // 先写入请求头再关闭写端；头很小（仅含密钥），远小于管道缓冲。
-  if (static_cast<int>(header.size()) > fcntl(hdr[1], F_GETPIPE_SZ) ||
-      !writeAll(hdr[1], header.data(), header.size())) {
-    closeAll();
-    return {false, "AI 请求发送失败，请稍后重试。"};
-  }
-  ::close(hdr[1]);
-  hdr[1] = -1;
-
-  // 写入正文：memfd 无大小上限；管道回退仍受缓冲上限约束。
-  if (bodyIsPipe) {
-    if (static_cast<int>(body.size()) > fcntl(bodyFd, F_GETPIPE_SZ) ||
-        !writeAll(bodyFd, body.data(), body.size())) {
-      closeAll();
-      return {false, "AI 请求发送失败，请稍后重试。"};
-    }
-    ::close(bodyFd);
-    bodyFd = -1;
-  } else {
-    if (!writeAll(bodyFd, body.data(), body.size())) {
-      closeAll();
-      return {false, "AI 请求发送失败，请稍后重试。"};
-    }
-    ::lseek(bodyFd, 0, SEEK_SET);
-  }
-
-  std::string hdrArg = "@/proc/self/fd/" + std::to_string(hdr[0]);
-  std::string bodArg = "@/proc/self/fd/" + std::to_string(bodyReadFd);
-
-  std::vector<std::string> argStore;
-  argStore.reserve(18);
-  argStore.push_back("curl");
-  argStore.push_back("-q");
-  if (delta) argStore.push_back("--no-buffer");
-  // 去掉 -f：让 curl 输出 HTTP 错误 JSON 体，便于 识别错误类型；
-  // 错误正文只会被解析成友好中文提示，绝不回传原始内容。
-  argStore.push_back("-sS");
-  argStore.push_back("-m");
-  argStore.push_back(std::to_string(kTimeoutSec));
-  argStore.push_back("--connect-timeout");
-  argStore.push_back(std::to_string(kConnectTimeoutSec));
-  argStore.push_back("-H");
-  argStore.push_back("Content-Type: application/json");
-  argStore.push_back("-H");
-  argStore.push_back(hdrArg);
-  argStore.push_back("--data-binary");
-  argStore.push_back(bodArg);
-  argStore.push_back(endpoint);
-  if (!pinned.empty())
-    argStore.insert(argStore.begin()+2,{"--globoff","--noproxy","*","--resolve",pinned,"--proto","=https"});
-  std::vector<char*> argv;
-  argv.reserve(argStore.size() + 1);
-  for (std::string& s : argStore) argv.push_back(s.data());
-  argv.push_back(nullptr);
-
-  int rc = posix_spawnp(&pid, "curl", &fa, nullptr, argv.data(), childEnviron());
-  posix_spawn_file_actions_destroy(&fa);
-  faInit = false;
-
-  ::close(hdr[0]);
-  hdr[0] = -1;
-  ::close(bodyReadFd);
-  bodyReadFd = -1;
-  bodyFd = -1;
-  ::close(out[1]);
-  out[1] = -1;
-
-  if (rc != 0) {
-    ::close(out[0]);
-    out[0] = -1;
-    return {false, "AI 服务启动失败，请稍后重试。"};
-  }
-
   // 读取响应，限制大小。
   std::string response;
   bool overLimit = false;
@@ -555,78 +344,34 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
     } catch (...) { error = "AI 流式响应处理失败"; }
   };
 
-  bool canceled = false;
-  char buf[8192];
-  for (;;) {
-    if (cancel && cancel->load()) { canceled = true; break; }
-    pollfd pfd{};
-    pfd.fd = out[0];
-    pfd.events = POLLIN;
-    int pr = ::poll(&pfd, 1, kCancelPollMs);
-    if (pr < 0) {
-      if (errno == EINTR) continue;
-      break;  // poll 出错
-    }
-    if (pr == 0) continue;  // 超时：重新检查取消标志
-    if (pfd.revents & POLLNVAL) break;
-    if (!(pfd.revents & (POLLIN | POLLHUP | POLLERR))) continue;
-    ssize_t n = ::read(out[0], buf, sizeof(buf));
-    if (n > 0) {
-      response.append(buf, static_cast<std::size_t>(n));
-      if (response.size() > kMaxOutput) { overLimit = true; break; }
-      if (delta) {
-        for (; scan < response.size(); ++scan) {
-          if (response[scan] != '\n') continue;
-          consume(response.substr(start, scan-start));
-          start = scan+1;
+  auto result = http::post(endpoint, pinned, header, body, cancel.get(),
+      [&](std::string_view chunk) {
+        if (chunk.size() > kMaxOutput - response.size()) {
+          overLimit = true;
+          return false;
         }
-      }
-      continue;
-    }
-    if (n == 0) break;            // EOF
-    if (errno == EINTR) continue; // 被信号打断
-    break;                        // 读错误
-  }
-
-  if (canceled) {
-    ::kill(pid, SIGKILL);
-    ::close(out[0]);
-    out[0] = -1;
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    return {false, "已取消"};
-  }
-
-  if (overLimit) {
-    ::kill(pid, SIGKILL);
-    ::close(out[0]);
-    out[0] = -1;
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    return {false, "AI 返回内容过长，请稍后重试。"};
-  }
-
-  ::close(out[0]);
-  out[0] = -1;
-
-  int status = 0;
-  while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-
-  if (WIFEXITED(status)) {
-    int code = WEXITSTATUS(status);
-    if (code == 0 && delta && start < response.size()) consume(response.substr(start));
-    if (code == 0 && sse) {
-      if (!error.empty()) return {false, error};
-      if (!finished) return {false, "AI 回复中断，请重新提问"};
-      if (answer.empty()) return {false, "AI 未返回有效内容，请稍后重试。"};
-      if (limited) answer += "\n\n（回复因长度限制被截断）";
-      return {true, std::move(answer)};
-    }
-    if (code == 0) return parseResponse(response,hasImages);
-    if (code == 28) return {false, "AI 请求超时，请稍后重试。"};
-    return {false, "AI 服务暂时不可用，请稍后重试。"};
-  }
-  return {false, "AI 服务异常中断，请稍后重试。"};
+        response.append(chunk);
+        if (delta) {
+          for (; scan < response.size(); ++scan) {
+            if (response[scan] != '\n') continue;
+            consume(response.substr(start, scan-start));
+            start = scan+1;
+          }
+        }
+        return error.empty();
+      });
+  if (overLimit) return {false, "AI 返回内容过长，请稍后重试。"};
+  if (!error.empty()) return {false, error};
+  if (result == http::Result::canceled) return {false, "已取消"};
+  if (result == http::Result::timeout) return {false, "AI 请求超时，请稍后重试。"};
+  if (result != http::Result::ok) return {false, "AI 服务暂时不可用，请稍后重试。"};
+  if (delta && start < response.size()) consume(response.substr(start));
+  if (!sse) return parseResponse(response,hasImages);
+  if (!error.empty()) return {false, error};
+  if (!finished) return {false, "AI 回复中断，请重新提问"};
+  if (answer.empty()) return {false, "AI 未返回有效内容，请稍后重试。"};
+  if (limited) answer += "\n\n（回复因长度限制被截断）";
+  return {true, std::move(answer)};
 }
 
 // ---------- 后台队列与工作线程 ----------
@@ -719,7 +464,7 @@ Engine& engine() {
 bool ready() {
   const char* key = std::getenv("DEEPSEEK_API_KEY");
   if (!key || !*key) return false;
-  return curlAvailable();
+  return http::initialize();
 }
 
 bool submit(std::string prompt, std::string text,
@@ -750,7 +495,7 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
   if (!safeHeaderValue(config.key)) return false;
   if (config.provider=="custom") validateBase(config.provider,config.baseUrl);
   else if (!endpointFor(config.provider)) return false;
-  if (!curlAvailable()) return false;
+  if (!http::initialize()) return false;
 
   std::vector<Message> msgs;
   msgs.push_back(Message{"system", std::move(prompt)});
@@ -791,7 +536,7 @@ bool submitConfiguredMessages(Config config, std::vector<Message> messages,
   if (!safeHeaderValue(config.key)) return false;
   if (config.provider=="custom") validateBase(config.provider,config.baseUrl);
   else if (!endpointFor(config.provider)) return false;
-  if (!curlAvailable()) return false;
+  if (!http::initialize()) return false;
 
   Job job{std::move(config), std::move(messages), std::move(done), std::move(delta),
           std::move(cancel)};

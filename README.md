@@ -39,7 +39,7 @@ windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-syst
 
 ### 启动服务端
 
-在 Ubuntu 或 WSL Ubuntu 中准备 C++20、CMake、启用 OpenSSL 的 Drogon/Trantor、JsonCpp、SQLCipher 4 开发包、libsodium、Python 3.10+、OpenSSL 和 curl。依赖在自定义目录时设置 `CMAKE_PREFIX_PATH`。
+在 Ubuntu 或 WSL Ubuntu 中准备 C++20、CMake、启用 OpenSSL 的 Drogon/Trantor、JsonCpp、SQLCipher 4 开发包、libsodium、Python 3.10+、OpenSSL 和 libcurl 7.85+ 开发包（Ubuntu 下为 `libcurl4-openssl-dev`）。依赖在自定义目录时设置 `CMAKE_PREFIX_PATH`。
 
 首次使用先停服并备份原库。在项目根目录执行一次初始化。脚本自动导入旧版 `~/relaychat.sqlite3` 和 `~/.relaychat-keys.sqlite3`，缺少源文件时会创建空库。自定义路径请先核对并用 RELAY_DB 和 RELAY_KEYS 指定源库。初始化拒绝覆盖已有安装。
 

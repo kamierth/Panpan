@@ -594,24 +594,6 @@ Json::Value opAskBot(sqlite3* db, const std::string& uid, const Json::Value& req
 
 }  // namespace
 
-void linkQuestions(sqlite3* db, Json::Value& rows) {
-  for (auto& m:rows) {
-    if (m["kind"]!="group" || m.get("recalled",false).asBool()) continue;
-    Stmt state(db,"SELECT stopped FROM bot_answers WHERE mid=?");
-    state.bindInt64(1,parseId(m["mid"].asString()));
-    if(state.step()) m["stopped"]=bool(state.colInt64(0));
-    Stmt q(db,"SELECT r.mid,r.bid,s.sender FROM bot_requests r JOIN messages s ON s.mid=r.mid "
-              "WHERE r.mid=COALESCE((SELECT question FROM bot_answers WHERE mid=?),?) AND s.sender>0 AND s.recalled=0");
-    auto id=parseId(m["mid"].asString());
-    q.bindInt64(1,id); q.bindInt64(2,id);
-    if(q.step()){
-      m["botId"]=std::to_string(q.colInt64(1));
-      m["asker"]=std::to_string(q.colInt64(2));
-      if(id!=q.colInt64(0)) m["questionMid"]=std::to_string(q.colInt64(0));
-    }
-  }
-}
-
 void initBots(sqlite3* db) {
   const char* sqls[] = {
       "CREATE TABLE IF NOT EXISTS bot_requests(mid INTEGER PRIMARY KEY REFERENCES messages(mid) ON DELETE CASCADE,"

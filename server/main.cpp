@@ -1,5 +1,6 @@
 #include <drogon/drogon.h>
 #include "security.h"
+#include "ai_http.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -7,6 +8,7 @@
 int main(int argc, char** argv) {
     const bool testing = argc == 2 && std::string(argv[1]) == "--test-server";
     if (testing && (!std::getenv("RELAY_DB") || !std::getenv("RELAY_KEYS"))) return 2;
+    if (!ai::http::initialize()) return 3;
     umask(0077);
     security::testing = testing;
     if (!testing) {

@@ -14,7 +14,6 @@
 //     void initFiles(sqlite3*);
 //     Json::Value files(sqlite3*, const std::string& uid, const Json::Value& req,
 //                       std::vector<std::string>& recipients);
-//     void attachFiles(sqlite3*, Json::Value& messages);
 //     void initBots(sqlite3*);
 //     Json::Value bots(sqlite3*, const std::string& uid, const Json::Value& req,
 //                      std::vector<std::string>& recipients);
@@ -626,10 +625,7 @@ private:
                 return;
             }
 
-            // history 返回前为 messages 数组补 file 字段。
-            if (op == "history" && data.isMember("messages")) {
-                relay::attachFiles(db, data["messages"]);
-                relay::linkQuestions(db,data["messages"]);
+            if (op=="history") {
                 if(t.req["kind"]=="group"){
                     auto& active=data["generations"]=Json::Value(Json::arrayValue);
                     for(const auto& [mid,g]:generating)

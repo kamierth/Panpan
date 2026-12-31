@@ -285,59 +285,74 @@ Json::Value buildQuote(sqlite3* db, sqlite3_int64 quoteMid) {
   return q;
 }
 
-Json::Value rowToMessage(sqlite3* db, Stmt& st) {
-  Json::Value m;
-  m["mid"] = std::to_string(st.colInt64(0));
-  m["kind"] = st.colText(1);
-  m["target"] = std::to_string(st.colInt64(2));
-  m["from"] = std::to_string(st.colInt64(3));
-  std::string name = st.colText(4);
-  std::string avatar = st.colText(5);
-  m["text"] = st.colText(6);
-  m["ts"] = static_cast<Json::Int64>(st.colInt64(7));
+// Apply membership filters and pagination before joining presentation metadata.
+// Both recent history and a search jump use this projection.
+std::string historyQuery(const std::string& page, bool newer) {
+  return "WITH page AS (" + page + R"SQL()
+    SELECT m.mid,m.kind,m.target,m.sender,
+           CASE WHEN m.recalled THEN m.name ELSE COALESCE(u.name,b.display_name,m.name) END,
+           COALESCE(u.avatar,b.avatar,m.avatar),m.text,m.ts,m.recalled,
+           b.bid,CASE WHEN c.provider='doubao' AND lower(c.model) LIKE 'kimi%' THEN 'kimi'
+                      WHEN c.provider='doubao' AND lower(c.model) LIKE 'glm%' THEN 'glm'
+                      WHEN c.provider='doubao' AND lower(c.model) NOT LIKE 'doubao-%' THEN 'ark'
+                      ELSE COALESCE(c.provider,'deepseek') END,
+           f.fid,f.name,f.size,f.image,
+           q.mid,q.sender,q.name,substr(q.text,1,)SQL" + std::to_string(kQuotePreviewChars) + R"SQL(),pic.fid,pic.size,
+           a.mid,a.stopped,r.mid,r.bid,ask.sender
+    FROM page m
+    LEFT JOIN users u ON m.sender>0 AND u.uid=m.sender
+    LEFT JOIN named_bots b ON m.sender<0 AND b.bid=-m.sender AND b.gid=m.target
+    LEFT JOIN configs c ON c.cid=b.cid
+    LEFT JOIN files f ON f.mid=m.mid AND f.state=1
+    LEFT JOIN message_quotes x ON x.mid=m.mid
+    LEFT JOIN messages q ON q.mid=x.quote_mid AND q.recalled=0
+    LEFT JOIN files pic ON pic.mid=q.mid AND pic.image=1 AND pic.state=1
+    LEFT JOIN bot_answers a ON a.mid=m.mid
+    LEFT JOIN bot_requests r ON r.mid=COALESCE(a.question,m.mid)
+    LEFT JOIN messages ask ON ask.mid=r.mid AND ask.sender>0 AND ask.recalled=0
+    ORDER BY m.mid )SQL" + (newer ? "ASC" : "DESC");
+}
 
-  Stmt state(db,"SELECT recalled FROM messages WHERE mid=?");
-  state.bindInt64(1,st.colInt64(0));
-  if(state.step() && state.colInt64(0)) {
+Json::Value rowToMessage(Stmt& st) {
+  auto id=[&](int col){return std::to_string(st.colInt64(col));};
+  Json::Value m;
+  m["mid"]=id(0);
+  m["kind"]=st.colText(1);
+  m["target"]=id(2);
+  m["from"]=id(3);
+  m["name"]=st.colText(4);
+  m["text"]=st.colText(6);
+  m["ts"]=static_cast<Json::Int64>(st.colInt64(7));
+  if(st.colInt64(8)){
     m["recalled"]=true;
-    m["name"]=name;
     m["avatar"]="default";
     return m;
   }
-  // 改用当前最新头像和名字：正 sender 查 users.uid，负 sender 查 bots.bid=-sender
-  // 且 gid=target；已删 AI 或已删用户查不到时保留消息里存的历史 name/avatar。
-  const sqlite3_int64 sender = st.colInt64(3);
-  const sqlite3_int64 target = st.colInt64(2);
-  if (sender > 0) {
-    Stmt u(db, "SELECT name, avatar FROM users WHERE uid = ?");
-    u.bindInt64(1, sender);
-    if (u.step()) {
-      name = u.colText(0);
-      avatar = u.colText(1);
-    }
-  } else if (sender < 0) {
-    Stmt b(db, "SELECT display_name, avatar, COALESCE((SELECT CASE WHEN provider='doubao' AND lower(model) LIKE 'kimi%' THEN 'kimi' WHEN provider='doubao' AND (lower(model) LIKE 'glm%' OR lower(model) LIKE 'chatglm%') THEN 'glm' WHEN provider='doubao' AND lower(model) NOT LIKE 'doubao-%' THEN 'ark' ELSE provider END FROM configs WHERE configs.cid=bots.cid),'deepseek') FROM named_bots bots WHERE bid = ? AND gid = ?");
-    b.bindInt64(1, -sender);
-    b.bindInt64(2, target);
-    if (b.step()) {
-      name = b.colText(0);
-      avatar = b.colText(1);
-      if (avatar == "default") avatar = "provider:" + b.colText(2);
-    }
+  auto avatar=st.colText(5);
+  if(st.colInt64(9) && avatar=="default") avatar="provider:"+st.colText(10);
+  m["avatar"]=avatar;
+  if(st.colInt64(11)){
+    auto& file=m["file"];
+    file["fid"]=id(11);
+    file["name"]=st.colText(12);
+    file["size"]=static_cast<Json::Int64>(st.colInt64(13));
+    file["image"]=bool(st.colInt64(14));
   }
-  m["name"] = name;
-  m["avatar"] = avatar;
-
-  {
-    Stmt q(db, "SELECT quote_mid FROM message_quotes WHERE mid = ?");
-    q.bindInt64(1, st.colInt64(0));
-    if (q.step()) {
-      try {
-        m["quote"] = buildQuote(db, q.colInt64(0));
-      } catch (const std::invalid_argument&) {
-        // 被引用消息缺失时忽略预览，不影响历史返回。
-      }
-    }
+  if(st.colInt64(15)){
+    auto& quote=m["quote"];
+    quote["mid"]=id(15);
+    quote["from"]=id(16);
+    quote["name"]=st.colText(17);
+    quote["text"]=st.colText(18);
+    quote["image"]=bool(st.colInt64(19));
+    quote["fid"]=st.colInt64(19)?id(19):"";
+    if(st.colInt64(19)) quote["size"]=static_cast<Json::Int64>(st.colInt64(20));
+  }
+  if(st.colInt64(21)) m["stopped"]=bool(st.colInt64(22));
+  if(st.colInt64(25)){
+    m["botId"]=id(24);
+    m["asker"]=id(25);
+    if(st.colInt64(23)!=st.colInt64(0)) m["questionMid"]=id(23);
   }
   return m;
 }
@@ -859,7 +874,7 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
   }
 
   std::string sql =
-      "SELECT mid, kind, target, sender, name, avatar, text, ts FROM messages WHERE ";
+      "SELECT mid, kind, target, sender, name, avatar, text, ts, recalled FROM messages WHERE ";
   if (kind == "dm") {
     sql += "kind = 'dm' AND ((sender = ? AND target = ?) OR (sender = ? AND target = ?))";
   } else {
@@ -873,13 +888,13 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
     Json::Value rows(Json::arrayValue);
     for(bool newer:{false,true}){
       const auto query=sql+(newer?" AND mid>? ORDER BY mid LIMIT 24":" AND mid<=? ORDER BY mid DESC LIMIT 25");
-      Stmt s(db,query.c_str());
+      Stmt s(db,historyQuery(query,newer).c_str());
       int i=1;
       if(kind=="dm"){s.bindInt64(i++,me);s.bindInt64(i++,target);s.bindInt64(i++,target);s.bindInt64(i++,me);}
       else s.bindInt64(i++,target);
       s.bindInt64(i,center);
       std::vector<Json::Value> part;
-      while(s.step())part.push_back(rowToMessage(db,s));
+      while(s.step())part.push_back(rowToMessage(s));
       if(!newer){
         if(part.empty() || part.front()["mid"]!=std::to_string(center))
           throw std::invalid_argument("未找到该消息");
@@ -892,7 +907,7 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
   if (hasBefore) sql += " AND mid < ?";
   sql += " ORDER BY mid DESC LIMIT ?";
 
-  Stmt st(db, sql.c_str());
+  Stmt st(db, historyQuery(sql,false).c_str());
   int idx = 1;
   if (kind == "dm") {
     st.bindInt64(idx++, me);
@@ -906,7 +921,7 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
   st.bindInt64(idx++, kHistoryDefault);
 
   std::vector<Json::Value> msgs;
-  while (st.step()) msgs.push_back(rowToMessage(db, st));
+  while (st.step()) msgs.push_back(rowToMessage( st));
   std::reverse(msgs.begin(), msgs.end());  // 最近 50 条，正序返回
 
   Json::Value arr(Json::arrayValue);

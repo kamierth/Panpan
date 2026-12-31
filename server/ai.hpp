@@ -32,7 +32,7 @@ struct Message {
 // 判断当前服务商与模型是否支持多模态图片输入。
 bool supportsVision(const std::string& provider, const std::string& model);
 
-// 服务是否具备回答能力：已配置非空 DEEPSEEK_API_KEY，且系统 PATH 中能找到 curl。
+// 服务是否具备回答能力：已配置非空 DEEPSEEK_API_KEY，且 HTTP 运行时可用。
 // （仅用于旧版 submit 的就绪判断。）
 void validateBase(const std::string& provider, const std::string& base);
 bool ready();

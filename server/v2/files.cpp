@@ -1,5 +1,5 @@
 // RelayChat 轻聊 V3 —— files 分工文件
-// 仅实现 server/v2/files.h 中的 relay::initFiles / relay::files / relay::attachFiles。
+// 仅实现 server/v2/files.h 中的 relay::initFiles / relay::files。
 //
 // 设计要点（对应 V3.md 的 files 分工）：
 //   * namespace relay；会话与成员校验复用 accounts.h 的 getUser，消息落库复用
@@ -575,28 +575,6 @@ Json::Value files(sqlite3* db, const std::string& uid,
   if (op == "finishFile") return opFinish(db, uid, req, recipients);
   if (op == "readFile") return opRead(db, uid, req);
   throw std::invalid_argument("未知操作");
-}
-
-void attachFiles(sqlite3* db, Json::Value& messages) {
-  if (!messages.isArray()) return;
-  for (auto& m : messages) {
-    if (!m.isObject() || !m.isMember("mid") || !m["mid"].isString()) continue;
-    sqlite3_int64 mid = 0;
-    try {
-      mid = parseId(m["mid"].asString());
-    } catch (...) {
-      continue;
-    }
-    Stmt st(db, "SELECT fid, name, size, image FROM files WHERE mid = ? AND state = 1");
-    st.bindInt64(1, mid);
-    if (!st.step()) continue;
-    Json::Value file;
-    file["fid"] = std::to_string(st.colInt64(0));
-    file["name"] = st.colText(1);
-    file["size"] = static_cast<Json::Int64>(st.colInt64(2));
-    file["image"] = st.colInt64(3) != 0;
-    m["file"] = file;
-  }
 }
 
 std::string readGroupImageDataUrl(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 fid) {

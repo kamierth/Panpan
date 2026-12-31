@@ -13,7 +13,6 @@
 namespace relay {
 
 // 建表与索引（幂等）；应在 initAccounts / initChat 之后调用。
-void linkQuestions(sqlite3*, Json::Value&);
 void initBots(sqlite3* db);
 
 // 处理机器人请求，返回成功响应的 data 对象。

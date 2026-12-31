@@ -23,7 +23,7 @@ Item {
             if(sid===activeSessionId)peerOnline=!!d.online
         })||""
     }
-    onActiveSessionIdChanged:{refreshStreams();peerOnline=null;Qt.callLater(refreshPresence)}
+    onActiveSessionIdChanged:{peerOnline=null;Qt.callLater(refreshPresence)}
     Timer {
         interval:5000;repeat:true
         running:s.authenticated && s.activeSession?.chatType==="private"
@@ -81,38 +81,18 @@ Item {
     property var inbox: ({})
     property var awaitingSession: ({})
     property string transfer: ""
-    // askBot's OK acknowledges the question. A later push (or error) ends the wait.
-    property var questions: []
-    // Keep partial output outside history, unread counts and conversation previews.
-    property var drafts: ({})
-    property var activeStreams: []
-    function refreshStreams(){
-        activeStreams=Object.values(drafts).filter(d=>d.sid===activeSessionId)
-            .map(d=>({bid:d.bid,mid:d.mid,text:d.text}))
+    GenerationStore {
+        id: generations
+        activeSessionId: s.activeSessionId
+        authenticated: s.authenticated
     }
-    function appendDelta(msg){
-        let key=msg.questionMid
-        if(!drafts[key])drafts[key]={sid:"group_"+msg.gid,bid:msg.bid,mid:key,text:"",until:Date.now()+130000}
-        let d=drafts[key]
-        d.text+=msg.text
-        if(d.sid===activeSessionId&&!paintStream.running)paintStream.start()
-    }
-    function endStream(key){
-        if(!key||!drafts[key])return
-        delete drafts[key]
-        refreshStreams()
-    }
-    Timer {id:paintStream;interval:55;onTriggered:s.refreshStreams()}
-    readonly property var currentQuestions: questions.filter(q=>q.sid===activeSessionId)
+    readonly property var currentQuestions: generations.currentQuestions
+    readonly property var activeStreams: generations.activeStreams
     readonly property bool aiThinking: currentQuestions.length>0
     readonly property string aiThinkingRole: [...new Set(currentQuestions.map(q=>q.name))].join("、")
     property var loading: ({})
     property bool loadFailed: false
     readonly property bool loadingHistory: !!loading.history
-    function finishQuestion(sid,bid,mid){
-        let q=questions.find(v=>v.sid===sid && v.bid===bid && (!mid||v.mid===mid))
-        if(q)questions=questions.filter(v=>v!==q)
-    }
     signal entered()
     signal contact(var person)
     function req(op,args,done) {
@@ -181,7 +161,7 @@ Item {
         req(x.privateAI?"deletePrivateBot":"hideSession",args,()=>{
             sessions=sessions.filter(r=>r.sessionId!==sid)
             delete inbox[sid]
-            questions=questions.filter(q=>q.sid!==sid)
+            generations.forget(sid)
             if(activeSessionId===sid){
                 activeSessionId="";activeSession=null;activeGroupMembers=[]
                 cancelLoads();activeMessages=[];bots=[];botMemory=null;botMemoryLoading=false
@@ -256,7 +236,7 @@ Item {
         refreshGroup()
         loadSessionPart("history",{kind:x.chatType==="group"?"group":"dm",target:x.targetId},d=>{
             for(let m of d.messages)receive(m,false)
-            for(let job of (d.generations||[]))trackGeneration(job)
+            for(let job of (d.generations||[]))generations.trackGeneration(job)
             if(activeSessionId===sid)markVisible()
         })
     }
@@ -372,18 +352,13 @@ Item {
         }
         if(push&&!own&&!sys&&activeSessionId===sid)markVisible()
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
-        if(ai&&!sys&&push)finishQuestion(sid,String(-Number(m.from)),m.questionMid)
-    }
-    function trackGeneration(info){
-        if(questions.some(q=>q.mid===info.mid))return
-        questions=questions.concat([{sid:"group_"+info.gid,mid:info.mid,bid:info.bid,name:info.name,until:Date.now()+125000}])
+        if(ai&&!sys&&push&&!m.questionMid)generations.finishQuestion(sid,String(-Number(m.from)),m.questionMid)
     }
     function generate(args,name){
         let requestId=req("askBot",args,d=>{
-            let mid=d.message?.mid
-            if(mid)questions=questions.map(v=>v.requestId===requestId?Object.assign({},v,{mid}):v)
+            generations.acknowledged(requestId,d.message?.mid)
         })
-        if(requestId)questions=questions.concat([{requestId,sid:activeSessionId,bid:String(args.bid),name,until:Date.now()+125000}])
+        if(requestId)generations.requested(requestId,args.bid,name)
     }
     function sendMessage(text,id,imageFid,replyTo){
         if(!activeSession)return
@@ -410,7 +385,7 @@ Item {
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
-        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};cancelLoads();pending={};questions=[];drafts={};activeStreams=[];transfer="";botMemory=null;botMemoryLoading=false
+        configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};cancelLoads();pending={};generations.reset();transfer="";botMemory=null;botMemoryLoading=false
     }
     function logout(){reset();wire.close()}
     Timer {
@@ -419,14 +394,6 @@ Item {
         repeat: true
         running: !demoMode && !wire.connected
         onTriggered: wire.open()
-    }
-    Timer {
-        interval:1000;repeat:true;running:s.authenticated
-        onTriggered:{
-            let now=Date.now()
-            for(let key in s.drafts)if(s.drafts[key].until<=now)s.endStream(key)
-            if(s.questions.some(q=>q.until<=now))s.questions=s.questions.filter(q=>q.until>now)
-        }
     }
     Component.onCompleted:if(!demoMode)wire.open()
     Connections {
@@ -458,10 +425,10 @@ Item {
                 return
             }
             if(msg.type==="recalled"){s.applyRecall(msg.mid,msg.text,msg.actor===msg.sender?msg.sender:"");return}
-            if(msg.type==="botStarted"){s.trackGeneration(msg);return}
-            if(msg.type==="botDelta"){s.appendDelta(msg);return}
-            if(msg.type==="botStreamEnd"){s.endStream(msg.questionMid);s.questions=s.questions.filter(q=>q.mid!==msg.questionMid);return}
-            if(msg.type==="message"){if(msg.message.questionMid)s.questions=s.questions.filter(q=>q.mid!==msg.message.questionMid);s.endStream(msg.message.questionMid);s.receive(msg.message,true);return}
+            if(msg.type==="botStarted"){generations.trackGeneration(msg);return}
+            if(msg.type==="botDelta"){generations.appendDelta(msg);return}
+            if(msg.type==="botStreamEnd"){generations.complete(msg.questionMid);return}
+            if(msg.type==="message"){generations.complete(msg.message.questionMid);s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
             s.settleLoad(msg.op,msg.id,msg.type==="error")
             if(msg.op==="searchMessages"&&cb&&msg.type==="error"){cb({error:msg.message});return}
@@ -469,8 +436,7 @@ Item {
             if(msg.type==="error"){
                 if(msg.op==="markRead")for(let row of s.sessions)row.pendingRead=false
                 if(msg.op==="askBot"){
-                    let q=s.questions.find(v=>v.requestId===msg.id)
-                    s.questions=s.questions.filter(v=>v.requestId!==msg.id)
+                    let q=generations.failed(msg.id)
                     if(q && q.sid!==s.activeSessionId)return
                 }
                 s.notice=msg.message;return
