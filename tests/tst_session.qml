@@ -29,6 +29,19 @@ Item {
             live.selectSession("group_9")
             live.applyBots("group_9",[{bid:"4",name:"Deep seek PRO"}])
         }
+        function test_groupAlerts(){
+            const a={gid:"10",stamp:"21",groupName:"测试",action:"kickMember"}
+            const b={gid:"11",stamp:"22",groupName:"另一个群",action:"dissolveGroup"}
+            wire.sent=[]
+            live.enqueueAlerts([a,b])
+            compare(live.notice,"你已被移出群聊「测试」")
+            compare(wire.sent[0].op,"ackGroupAlert")
+            live.enqueueAlerts([b])
+            compare(live.groupAlerts.length,1)
+            live.showAlert()
+            compare(live.notice,"「另一个群」已解散")
+            compare(wire.sent[1].args.stamp,"22")
+        }
         function test_delivery(){
             live.selectSession("group_10")
             wire.sent=[]
@@ -64,6 +77,21 @@ Item {
             compare(wire.sent.filter(x=>x.op==="send")[1].args.clientNonce,nonce)
             wire.frame({type:"membershipChanged",gid:"10",action:"kickMember",removed:["1"]})
             compare(live.activeSessionId,"")
+        }
+        function test_uploadRetry(){
+            wire.sent=[]
+            live.queueUpload("file:///one.png",true,"问题","","")
+            let nonce=wire.sent[0].nonce
+            wire.frame({type:"uploadAck",id:nonce,ok:false})
+            tryVerify(()=>wire.sent.length>=2,3000)
+            compare(wire.sent[1].nonce,nonce)
+            wire.frame({type:"uploadAck",id:nonce,ok:false})
+            compare(live.failedSends.length,1)
+            live.retrySend(live.failedSends[0])
+            compare(wire.sent[2].nonce,nonce)
+            wire.frame({type:"uploadAck",id:nonce,ok:true,fid:"12"})
+            wire.frame({type:"uploadAck",id:nonce,ok:true,fid:"12"})
+            compare(wire.sent.filter(x=>x.op==="askBot").length,1)
         }
         function test_imageTarget(){
             wire.sent=[]

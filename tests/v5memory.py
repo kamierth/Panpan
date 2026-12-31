@@ -104,8 +104,10 @@ async def test_clear_memory(url):
     try:
         gid, _ua, _ub = await make_group(a, b)
         bid = await add_bot(a, gid)
+        initial = (await a.call("history", kind="group", target=gid))["messages"]
+        assert len(initial)==1 and initial[0]["from"]=="0"
         m = (await a.call("clearBotMemory", gid=gid, bid=bid))["memory"]
-        check(m["clearAfterMid"] == "0" and m["activeMessages"] == 0, "零消息 clear 水位为 0")
+        check(m["clearAfterMid"] == initial[0]["mid"] and m["activeMessages"] == 0, "系统消息占用编号但不计入 AI 上下文")
         for t in ("一", "二", "三"):
             await a.call("send", kind="group", target=gid, text=t)
         m = (await a.call("botMemory", gid=gid, bid=bid))["memory"]
@@ -118,7 +120,7 @@ async def test_clear_memory(url):
                                  and f.get("gid") == gid and f.get("bid") == bid, timeout=5.0)
         check(push is not None, "清空记忆广播 botMemoryChanged")
         hist = (await a.call("history", kind="group", target=gid))["messages"]
-        check(len(hist) == 3, "清空记忆不删除消息")
+        check(len(hist) == 4 and hist[0]["mid"] == initial[0]["mid"], "清空记忆不删除消息")
         await a.call("send", kind="group", target=gid, text="四")
         check((await a.call("botMemory", gid=gid, bid=bid))["memory"]["activeMessages"] == 1,
               "清空后新消息重新计数")

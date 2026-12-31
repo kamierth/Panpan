@@ -158,6 +158,7 @@ Item {
             req("list",{},r=>{
                 for(let g of r.groups)add(g,false)
                 for(let u of r.peers)add(u,false)
+                enqueueAlerts(r.alerts)
                 sessions=sessions.slice().sort((a,b)=>(b.lastMid||0)-(a.lastMid||0))
                 if(sessions.length && !activeSession && !sessions[0].unread)selectSession(sessions[0].sessionId)
             })
@@ -426,6 +427,7 @@ Item {
     }
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
+        alertTimer.stop();groupAlerts=[]
         reconnecting=false;resumeToken="";outbox.items=[]
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
         configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};cancelLoads();pending={};generations.reset();transfer="";botMemory=null;botMemoryLoading=false
@@ -434,6 +436,23 @@ Item {
         if(resumeToken&&wire.connected&&!reconnecting)req("logout",{token:resumeToken})
         reset();wire.close()
     }
+    property var groupAlerts:[]
+    function enqueueAlerts(alerts){
+        if(!alerts?.length)return
+        groupAlerts=groupAlerts.concat(alerts.filter(a=>!a.stamp||
+            !groupAlerts.some(old=>old.gid===a.gid&&old.stamp===a.stamp)))
+        if(!alertTimer.running)showAlert()
+    }
+    function showAlert(){
+        if(!groupAlerts.length)return
+        const a=groupAlerts[0]
+        groupAlerts=groupAlerts.slice(1)
+        const name="「"+(a.groupName||a.gid)+"」"
+        notice=a.action==="dissolveGroup"?name+"已解散":a.action==="leaveGroup"?"已退出群聊"+name:"你已被移出群聊"+name
+        if(a.stamp)req("ackGroupAlert",{gid:a.gid,stamp:a.stamp})
+        alertTimer.start()
+    }
+    Timer {id:alertTimer;interval:4400;onTriggered:s.showAlert()}
     function recover(){
         req("resume",{token:resumeToken},d=>{
             if(!authenticated||d.user.uid!==currentUserId){reset();return}
@@ -451,7 +470,7 @@ Item {
                 else {activeSessionId="";activeSession=null}
                 loadConfigs()
                 refreshPresence()
-                notice="已重新连接";transfer=""
+                notice="已重新连接";transfer="";enqueueAlerts(r.alerts)
             })
         })
     }
@@ -478,6 +497,8 @@ Item {
             }
             else if(!demoMode){
                 if(s.authenticated&&s.resumeToken){
+                    // Unacknowledged alerts will be delivered again with the refreshed list.
+                    alertTimer.stop();s.groupAlerts=[]
                     s.reconnecting=true
                     outbox.offline();generations.reset()
                     s.cancelLoads();s.pending={};s.awaitingSession={}
@@ -508,8 +529,7 @@ Item {
                 let sid="group_"+msg.gid
                 if(msg.removed.includes(s.currentUserId)){
                     s.forgetSession(sid)
-                    const name="「"+(msg.groupName||msg.gid)+"」"
-                    s.notice=msg.action==="dissolveGroup"?name+"已解散":msg.action==="leaveGroup"?"已退出群聊"+name:"你已被移出群聊"+name
+                    s.enqueueAlerts([msg])
                 }else if(s.activeSessionId===sid)s.refreshGroup()
                 return
             }

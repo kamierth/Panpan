@@ -522,7 +522,7 @@ private:
         const bool chatOp =
             op == "kickMember" || op == "leaveGroup" || op == "dissolveGroup" ||
             op == "create" || op == "renameGroup" || op == "groupAvatar" ||
-            op == "join" || op == "group" || op == "list" ||
+            op == "ackGroupAlert" || op == "join" || op == "group" || op == "list" ||
             op == "hideSession" || op == "restoreSession" ||
             op == "send" || op == "markRead" || op == "history" || op == "searchMessages" || op == "recall" || op == "findGroup";
         const bool fileOp =

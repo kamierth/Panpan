@@ -475,7 +475,16 @@ Json::Value opGroupAvatar(sqlite3* db, const std::string& uid,
   return out;
 }
 
-Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req) {
+void saveRemoval(sqlite3* db, sqlite3_int64 uid, sqlite3_int64 gid, const std::string& name,
+                 const std::string& action, const std::string& stamp) {
+  Stmt st(db,"INSERT OR REPLACE INTO group_alerts VALUES(?,?,?,?,?)");
+  st.bindInt64(1,uid); st.bindInt64(2,gid); st.bindText(3,name);
+  st.bindText(4,action); st.bindText(5,stamp); st.exec();
+}
+
+Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req,
+                   std::vector<std::string>& recipients) {
+  Json::Value out;
   sqlite3_int64 me = parseId(uid);
   sqlite3_int64 gid = parseId(req.get("gid", "").asString());
   Json::Value g = getGroup(db, gid);  // 不存在抛业务错误
@@ -494,10 +503,12 @@ Json::Value opJoin(sqlite3* db, const std::string& uid, const Json::Value& req) 
       initial.bindInt64(2,gid);
       initial.bindInt64(3,gid);
       initial.exec();
+      Stmt clear(db,"DELETE FROM group_alerts WHERE uid=? AND gid=?");
+      clear.bindInt64(1,me); clear.bindInt64(2,gid); clear.exec();
+      out["_notice"] = addGroupSystemNotice(db,gid,"「"+getUser(db,uid)["name"].asString()+"」加入了群聊",recipients);
     }
     tx.commit();
   }
-  Json::Value out;
   out["group"] = g;
   return out;
 }
@@ -549,6 +560,10 @@ Json::Value removeMember(sqlite3* db, const std::string& uid, const Json::Value&
   Json::Value out;
   out["_notice"] = addGroupSystemNotice(db, gid, text, remaining);
   out["groupName"] = group["name"];
+  if (!leaving) {
+    out["stamp"] = std::to_string(nowMs());
+    saveRemoval(db,victim,gid,group["name"].asString(),"kickMember",out["stamp"].asString());
+  }
   tx.commit();
   out["gid"] = std::to_string(gid);
   out["removed"].append(Json::Value(std::to_string(victim)));
@@ -569,8 +584,11 @@ Json::Value opDissolveGroup(sqlite3* db, const std::string& uid, const Json::Val
 
   recipients = memberUidStrings(db, gid);  // 操作前全体成员
 
+  const auto stamp = std::to_string(nowMs());
   {
     Tx tx(db);
+    for (const auto& u : recipients)
+      saveRemoval(db,parseId(u),gid,cur["name"].asString(),"dissolveGroup",stamp);
     // 先删文件分块与台账，再删消息；消息删除经外键级联清理
     // message_quotes / bot_requests / bot_answers（bot_answers 同时引用
     // messages.mid 与 bot_requests.mid，均由 ON DELETE CASCADE 处理）。
@@ -596,6 +614,7 @@ Json::Value opDissolveGroup(sqlite3* db, const std::string& uid, const Json::Val
   out["gid"] = std::to_string(gid);
   Json::Value removed(Json::arrayValue);
   out["groupName"] = cur["name"];
+  out["stamp"] = stamp;
   for (const auto& u : recipients) removed.append(Json::Value(u));
   out["removed"] = std::move(removed);
   return out;
@@ -724,6 +743,14 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
   Json::Value out;
   out["groups"] = groups;
   out["peers"] = peers;
+  Stmt alerts(db,"SELECT gid,name,action,stamp FROM group_alerts WHERE uid=? ORDER BY stamp");
+  alerts.bindInt64(1,me);
+  while (alerts.step()) {
+    Json::Value a;
+    a["gid"]=alerts.colText(0); a["groupName"]=alerts.colText(1);
+    a["action"]=alerts.colText(2); a["stamp"]=alerts.colText(3);
+    out["alerts"].append(a);
+  }
   return out;
 }
 
@@ -1033,6 +1060,7 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
 
 void initChat(sqlite3* db) {
   const char* sqls[] = {
+      "CREATE TABLE IF NOT EXISTS group_alerts(uid INTEGER,gid INTEGER,name TEXT,action TEXT,stamp TEXT,PRIMARY KEY(uid,gid));",
       "CREATE TABLE IF NOT EXISTS groups ("
       "gid INTEGER PRIMARY KEY AUTOINCREMENT,"
       "name TEXT NOT NULL,"
@@ -1162,7 +1190,13 @@ Json::Value chat(sqlite3* db, const std::string& uid,
   if (op == "create") return opCreate(db, uid, req);
   if (op == "renameGroup") return opRenameGroup(db, uid, req, recipients);
   if (op == "groupAvatar") return opGroupAvatar(db, uid, req, recipients);
-  if (op == "join") return opJoin(db, uid, req);
+  if (op == "join") return opJoin(db, uid, req, recipients);
+  if (op == "ackGroupAlert") {
+    Stmt ack(db,"DELETE FROM group_alerts WHERE uid=? AND gid=? AND stamp=?");
+    ack.bindInt64(1,parseId(uid)); ack.bindInt64(2,parseId(req["gid"].asString()));
+    ack.bindText(3,req["stamp"].asString()); ack.exec();
+    return Json::Value(Json::objectValue);
+  }
   if (op == "kickMember" || op == "leaveGroup") return removeMember(db, uid, req, recipients);
   if (op == "dissolveGroup") return opDissolveGroup(db, uid, req, recipients);
   if (op == "findGroup") {

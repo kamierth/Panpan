@@ -26,7 +26,9 @@ async def run():
         mid = (await a.call("send", **send))["message"]["mid"]
         assert (await a.call("send", **send))["duplicate"]
         assert (await b.call("send", **send))["message"]["mid"] != mid
-        assert len((await a.call("history", **group))["messages"]) == 2
+        await b.call("join", gid=gid)
+        rows = (await a.call("history", **group))["messages"]
+        assert len(rows) == 3 and rows[0]["text"] == "「成员」加入了群聊"
         params = dict(**group, name="qa.txt", size=3, image=False, clientNonce="file")
         for _ in range(10):
             fid = (await a.call("beginFile", **params))["fid"]
@@ -44,6 +46,12 @@ async def run():
         assert "移出了群聊" in (await a.call("history", **group))["messages"][-1]["text"]
         await b.expect_error("history", **group)
         await b.expect_error("readFile", fid=fid, index=0)
+        alert = (await b.call("list"))["alerts"][0]
+        assert alert["action"] == "kickMember"
+        await a.call("ackGroupAlert",gid=gid,stamp=alert["stamp"])
+        assert (await b.call("list"))["alerts"]
+        await b.call("ackGroupAlert",gid=gid,stamp=alert["stamp"])
+        assert not (await b.call("list")).get("alerts")
         await b.call("join", gid=gid)
         await b.call("leaveGroup", gid=gid)
         assert "退出了群聊" in (await a.call("history", **group))["messages"][-1]["text"]

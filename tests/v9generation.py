@@ -39,6 +39,7 @@ async def run():
         assert not second["stopped"]
         assert "Before123" in second["text"] and "Question123" in second["text"] and "Later456" not in second["text"]
         history=(await other.call("history",**group))["messages"]
+        history=[m for m in history if m["from"]!="0"]
         assert len(history)==5 and history[2]["stopped"] and history[-1]["asker"]==history[1]["from"]
         print("PASS stop preserves partial response, authorization, original context and append")
         await asker.call("recall",mid=before)

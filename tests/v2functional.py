@@ -246,7 +246,7 @@ async def test_group(url):
         msg = (await a.call("send", kind="group", target=gid, text=text))["message"]
         for cl in (a, b):
             p = await cl.wait_message(
-                lambda m: m.get("kind") == "group" and m.get("target") == gid,
+                lambda m: m.get("kind") == "group" and m.get("target") == gid and m.get("from") != "0",
                 timeout=5.0,
             )
             check(p is not None, "群成员应收到群消息")
@@ -336,7 +336,7 @@ async def test_history_group(url):
             await a.call("send", kind="group", target=gid, text=t)
 
         hist = await a.call("history", kind="group", target=gid)
-        check([m["text"] for m in hist["messages"]] == texts, "群历史按序")
+        check([m["text"] for m in hist["messages"]] == [f"「{nb}」加入了群聊"] + texts, "群历史按序")
         await c.expect_error("history", kind="group", target=gid)
     finally:
         await close_all(a, b, c)

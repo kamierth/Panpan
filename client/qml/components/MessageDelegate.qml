@@ -237,7 +237,7 @@ Item {
                                 function onConnectedChanged(){if(wire.connected)photoView.load()}
                             }
                             Image {
-                                id:thumb;anchors.fill:parent;fillMode:Image.PreserveAspectFit
+                                id:thumb;objectName:"inlineImage";anchors.fill:parent;fillMode:Image.PreserveAspectFit
                                 cache:false;asynchronous:true
                             }
                             Text {
