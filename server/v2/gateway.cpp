@@ -1,3 +1,4 @@
+#include "security.h"
 // RelayChat 轻聊 V2/V3 —— gateway 分工
 //
 // 本文件与根 CMakeLists.txt 属于 gateway 分工，注册 /v2/ws。
@@ -408,6 +409,11 @@ private:
             return;
         }
         try {
+            if (!security::testing) {
+                auto key = security::secret("chat.key");
+                if (sqlite3_key(db, key.data(), static_cast<int>(key.size())) != SQLITE_OK)
+                    throw std::runtime_error("SQLCipher initialization failed");
+            }
             execSql(db, "PRAGMA journal_mode=WAL;");
             execSql(db, "PRAGMA foreign_keys=ON;");
             relay::initAccounts(db);

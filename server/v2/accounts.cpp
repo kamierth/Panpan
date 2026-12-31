@@ -301,7 +301,7 @@ void initAccounts(sqlite3* db) {
         // 账号从 100001 起：仅在尚无序列记录时把起点置为 100000，已有账号不回收。
         execSql(db,
                 "INSERT OR IGNORE INTO sqlite_sequence(name,seq) "
-                "VALUES('users',100000)");
+                "SELECT 'users',100000 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='users')");
         execSql(db, "COMMIT");
     } catch (...) {
         try {

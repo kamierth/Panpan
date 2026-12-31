@@ -39,13 +39,21 @@ windeployqt --release --qmldir client --no-translations --no-opengl-sw --no-syst
 
 ### 启动服务端
 
-在 Ubuntu 或 WSL Ubuntu 中准备 C++20 编译器、CMake、Drogon、JsonCpp、SQLite3、libsodium 和 curl。依赖安装在自定义目录时，请设置 `CMAKE_PREFIX_PATH`。在项目根目录运行以下命令。
+在 Ubuntu 或 WSL Ubuntu 中准备 C++20、CMake、启用 OpenSSL 的 Drogon/Trantor、JsonCpp、SQLCipher 4 开发包、libsodium、Python 3.10+、OpenSSL 和 curl。依赖在自定义目录时设置 `CMAKE_PREFIX_PATH`。
+
+首次使用先停服并备份原库。在项目根目录执行一次初始化。脚本自动导入旧版 `~/relaychat.sqlite3` 和 `~/.relaychat-keys.sqlite3`，缺少源文件时会创建空库。自定义路径请先核对并用 RELAY_DB 和 RELAY_KEYS 指定源库。初始化拒绝覆盖已有安装。
 
 ```bash
-bash run.sh
+# Ubuntu x86_64，使用 libsqlcipher-dev 提供的库
+LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libsqlcipher.so python3 secure_setup.py
+cp ~/.config/panpan/panpan-ca.crt build/desktop-v4/
 ```
 
-脚本默认在 `~/relaychat-build` 构建并启动服务端，客户端连接 `ws://127.0.0.1:8090/v2/ws`。普通聊天无需密钥。使用服务端默认 DeepSeek 配置时，可在启动前设置 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
+此后运行 `bash run.sh`，默认在 `~/panpan-build` 构建。客户端使用 `wss://127.0.0.1:8090/v2/ws`。客户端目录只需要 CA 公共证书，请勿复制私钥。服务证书有效期一年，到期前需更新证书和客户端信任文件。普通聊天无需模型密钥。默认 DeepSeek 可设置环境变量 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
+
+### 数据安全与备份
+
+正式服务使用 SQLCipher 加密 `~/.local/share/panpan/chat.db` 和 `api.db`，两库密钥分别位于 `~/.config/panpan/chat.key` 和 `api.key`。请停服备份整个数据目录，另行安全保管密钥。丢失密钥无法解密。迁移不会删除原明文库，需妥善保管旧副本。服务端在运行时可解密数据，拥有服务账号权限的人也可读取密钥。测试模式仅供隔离数据使用，使用明文 WS 和临时测试库。
 
 ## AI 私聊和模型设置
 
@@ -53,7 +61,7 @@ bash run.sh
 
 点击左侧加号 → 创建 AI 私聊，或由群主在群聊资料添加 AI。选择已保存配置，按需填写角色设定。私聊直接发送文字，群聊输入 @。提问内容、角色设定、相关上下文和用于识图的图片可能会发送至所选服务商，请避免提交敏感信息。调用费由配置所有者承担。创建者点开 AI 资料可更换头像。
 
-服务端将密钥保存在 WSL 用户目录下独立的 .relaychat-keys.sqlite3 文件（0600，未加密）。请勿分享密钥库。只恢复聊天数据库时需重新填写密钥。自定义服务商支持 OpenAI Chat Completions 兼容接口，填写配置名称、HTTPS Base URL、模型 ID 和密钥。仅支持可直连的公网 IPv4 域名和默认 443 端口。更改地址需要重填密钥。火山方舟预设豆包、Kimi 和 GLM，也可手填模型或接入点 ID。
+自定义服务商支持 OpenAI Chat Completions 兼容接口，填写配置名称、HTTPS Base URL、模型 ID 和密钥。仅支持可直连的公网 IPv4 域名和默认 443 端口。更改地址需要重填密钥。火山方舟预设豆包、Kimi 和 GLM，也可手填模型或接入点 ID。
 
 ## 试用流程
 
@@ -64,7 +72,7 @@ bash run.sh
 
 ## 数据与范围
 
-本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入 SQLite，run.sh 默认使用 WSL 下的 ~/relaychat.sqlite3，可通过 RELAY_DB 指定路径。桌面协议见 [V2.md](docs/V2.md) 和 [V3.md](docs/V3.md)。
+本机演示采用回环连接。桌面账号、聊天记录、AI 和附件由服务端写入加密数据库。桌面协议见 [V2.md](docs/V2.md) 和 [V3.md](docs/V3.md)。
 
 应用图标和坐姿熊猫吉祥物原图位于 client/qml/assets/brand，真人默认头像使用吉祥物。离线演示使用 [yyx990803](https://github.com/yyx990803)、[antfu](https://github.com/antfu)、[tj](https://github.com/tj)、[sindresorhus](https://github.com/sindresorhus)、[torvalds](https://github.com/torvalds)、[gaearon](https://github.com/gaearon) 的公开 GitHub 头像作为示例，演示姓名和消息均为虚构。
 

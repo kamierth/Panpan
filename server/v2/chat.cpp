@@ -807,7 +807,7 @@ void initChat(sqlite3* db) {
       "CREATE INDEX IF NOT EXISTS idx_msg_sender ON messages(kind, sender, target, mid);",
       "CREATE INDEX IF NOT EXISTS idx_msg_target_sender "
       "ON messages(kind, target, sender, mid);",
-      "INSERT OR IGNORE INTO sqlite_sequence(name, seq) VALUES('groups', 200000);",
+      "INSERT OR IGNORE INTO sqlite_sequence(name, seq) SELECT 'groups',200000 WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='groups');",
       nullptr};
 
   for (int i = 0; sqls[i]; ++i) {

@@ -1,7 +1,7 @@
 #pragma once
 
 // RelayChat V3 文件桥接层（client/live）。
-// 依赖：Qt 6.12 模块 Core + Network（WebSockets）+ Gui（图像缩略）。QWebSocket 连接 ws://127.0.0.1:8090/v2/ws。
+// 依赖：Qt 6.12 模块 Core + Network（WebSockets）+ Gui（图像缩略）。QWebSocket 连接 wss://127.0.0.1:8090/v2/ws。
 // 职责：账号协议原始帧透传（frame 信号）+ 文件协议（beginFile/partFile/finishFile/readFile）逐块收发。
 // 边界：不接入现有 UI、不改 CMake、不保存密码；下载只落盘、绝不自动执行。网络往返全异步，不阻塞 UI 线程。
 
@@ -31,7 +31,7 @@ public:
 
     bool connected() const { return m_connected; }
 
-    // 连接生命周期：open() 连接本机 ws://127.0.0.1:8090/v2/ws，close() 断开。
+    // 连接生命周期：open() 连接本机 wss://127.0.0.1:8090/v2/ws，close() 断开。
     Q_INVOKABLE void open();
     Q_INVOKABLE void close();
 

@@ -1,3 +1,4 @@
+#include "security.h"
 // RelayChat 轻聊 V3 —— configs 分工文件
 // 仅实现 server/v2/configs.h 中的 relay::initConfigs / relay::configs / relay::getConfig。
 //
@@ -399,12 +400,16 @@ void initConfigs(sqlite3* db) {
   sqlite3_exec(db, "DETACH DATABASE keys", nullptr, nullptr, nullptr);
   {
     sqlite3_stmt* st = nullptr;
-    if (sqlite3_prepare_v2(db, "ATTACH DATABASE ?1 AS keys", -1, &st, nullptr) !=
+    if (sqlite3_prepare_v2(db, security::testing ? "ATTACH DATABASE ?1 AS keys" : "ATTACH DATABASE ?1 AS keys KEY ?2", -1, &st, nullptr) !=
         SQLITE_OK) {
       throw std::runtime_error("数据库错误");
     }
     sqlite3_bind_text(st, 1, keyPath.data(), static_cast<int>(keyPath.size()),
                       SQLITE_TRANSIENT);
+    if (!security::testing) {
+      auto key = security::secret("api.key");
+      sqlite3_bind_text(st, 2, key.data(), static_cast<int>(key.size()), SQLITE_TRANSIENT);
+    }
     const int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) throw std::runtime_error("数据库错误");

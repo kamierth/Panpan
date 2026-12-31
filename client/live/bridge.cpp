@@ -15,11 +15,14 @@
 #include <QStandardPaths>
 #include <QDateTime>
 #include <QTimer>
+#include <QCoreApplication>
+#include <QSslConfiguration>
+#include <QSslCertificate>
 
 namespace relay {
 
 namespace {
-const QString kServerUrl = QStringLiteral("ws://127.0.0.1:8090/v2/ws");
+const QString kServerUrl = QStringLiteral("wss://127.0.0.1:8090/v2/ws");
 constexpr int kPartBytes = 24576;                 // 每块原始字节数
 constexpr qint64 kMinFileSize = 1;
 constexpr qint64 kMaxFileSize = 8 * 1024 * 1024;  // 8 MiB
@@ -56,7 +59,16 @@ void Bridge::open()
     cleanupSocket();
     m_manualClose = false;
 
+    QFile ca(QCoreApplication::applicationDirPath() + "/panpan-ca.crt");
+    if (!ca.open(QIODevice::ReadOnly)) {
+        emit problem(QStringLiteral("缺少 Panpan 服务端证书 panpan-ca.crt"));
+        return;
+    }
+    auto tls = QSslConfiguration::defaultConfiguration();
+    tls.setCaCertificates(QSslCertificate::fromData(ca.readAll()));
+    tls.setProtocol(QSsl::TlsV1_2OrLater);
     m_socket = new QWebSocket();
+    m_socket->setSslConfiguration(tls);
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);

@@ -1,4 +1,5 @@
 #include <drogon/drogon.h>
+#include "security.h"
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -6,11 +7,19 @@
 int main(int argc, char** argv) {
     const bool testing = argc == 2 && std::string(argv[1]) == "--test-server";
     if (testing && (!std::getenv("RELAY_DB") || !std::getenv("RELAY_KEYS"))) return 2;
+    umask(0077);
+    security::testing = testing;
+    if (!testing) {
+        security::secret("chat.key");
+        security::secret("api.key");
+    }
     const int port = testing ? 8091 : 8090;
     std::cout << "Panpan server listening on 127.0.0.1:" << port <<
                  " (websocket /v2/ws)"
               << std::endl;
-    drogon::app().addListener("127.0.0.1", port);
+    if (testing) drogon::app().addListener("127.0.0.1", port);
+    else drogon::app().addListener("127.0.0.1", port, true,
+        security::path("server.crt"), security::path("server.key"));
     // WebSocket-only service. Never expose files in the working directory.
     drogon::app().setDocumentRoot("/dev/null").setFileTypes({});
     drogon::app().run();

@@ -6,7 +6,7 @@
 
 ```bash
 tmp=$(mktemp -d)
-RELAY_DB="$tmp/chat.sqlite3" RELAY_KEYS=:memory: ~/relaychat-build/relaychat --test-server
+RELAY_DB="$tmp/chat.sqlite3" RELAY_KEYS=:memory: ~/panpan-build/relaychat --test-server
 ```
 
 在项目根目录的 PowerShell 终端执行以下命令。
