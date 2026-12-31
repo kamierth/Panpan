@@ -8,16 +8,9 @@ function blocks(raw, streaming) {
         let text = lines.join("\n")
         if (fence) parts.push({type:"code", lang:lang, content:text})
         else if (text.trim()) {
-            // Give separate paragraphs breathing room without restarting numbered lists.
-            const list = /^\s*(?:\d+[.)]|[-+*])\s/
-            const paragraphs = text.replace(/^\n+|\n+$/g,"").split(/\n[ \t]*\n+/)
-            for (const paragraph of paragraphs) {
-                if (!paragraph.trim()) continue
-                const previous = parts[parts.length-1]
-                if (previous?.type==="markdown" && list.test(previous.content) && list.test(paragraph))
-                    previous.content += "\n\n" + paragraph
-                else parts.push({type:"markdown",content:paragraph})
-            }
+            // Keep consecutive Markdown prose in one TextEdit so mouse selection
+            // can span headings, paragraphs, lists, quotes, and tables.
+            parts.push({type:"markdown", content:text.replace(/^\n+|\n+$/g,"")})
         }
         lines = []
     }
@@ -69,8 +62,9 @@ function previewInline(text) {
 
 // Do not let model output load HTML or remote images. Keep inline code literal.
 function safeText(text) {
-    // Two trailing spaces preserve chat line breaks in Markdown prose.
-    text = text.replace(/^(?!.*\|)(.*\S)[ \t]*\n/gm,"$1  \n")
+    // Two trailing spaces preserve single line breaks in Markdown prose without
+    // disturbing blank-line paragraph separators.
+    text = text.replace(/^(?!.*\|)(.*\S)[ \t]*\n(?!\n)/gm,"$1  \n")
     return text.split(/(`+[^`\n]+`+)/g).map((part,i) => i%2 ? part :
         part.replace(/</g,"&lt;").replace(/!\[/g,"&#33;[")).join("")
 }

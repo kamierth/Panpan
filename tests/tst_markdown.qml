@@ -32,13 +32,14 @@ Item {
             message.streaming=true
             message.rawText="## 标题\n\n**重点"
             verify(message.markdown)
-            compare(message.parts[1].content,"**重点**")
+            compare(message.parts.length,1)
+            compare(message.parts[0].content,"## 标题\n\n**重点**")
             message.rawText+="**\n\n```cpp\nint a = 1;\n``"
             tryVerify(()=>message.height>100)
-            compare(message.parts[2].type,"code")
-            compare(message.parts[2].content,"int a = 1;")
+            compare(message.parts[1].type,"code")
+            compare(message.parts[1].content,"int a = 1;")
             message.rawText+="`\n\n使用 `a"
-            compare(message.parts[3].content,"使用 `a`")
+            compare(message.parts[2].content,"使用 `a`")
             message.rawText+="`"
             const preview=JSON.stringify(message.parts)
             message.streaming=false
@@ -58,7 +59,9 @@ Item {
             verify(escaped.includes("`a < b`"))
             message.rawText = "## 标题\n\n**重点**\n\n- 第一项\n- 第二项\n\n> 引用\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```cpp\nreturn 0;\n```"
             tryVerify(()=>message.height>120)
-            compare(message.parts.length,6)
+            compare(message.parts.length,2)
+            compare(message.parts[0].type,"markdown")
+            compare(message.parts[1].type,"code")
             verify(message.hasCodeSegment)
             message.width=330
             verify(message.resolvedBubbleWidth<=246)

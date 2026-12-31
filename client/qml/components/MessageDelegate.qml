@@ -267,7 +267,7 @@ Item {
                     markdownStyle.tintLinks(textDocument,linkTint)
             }
             Component.onCompleted: updateLinks()
-            onTextChanged: if (root.streaming) Qt.callLater(updateLinks)
+            onTextChanged: Qt.callLater(updateLinks)
             onLinkTintChanged: Qt.callLater(updateLinks)
             onLinkActivated: link=>{if (/^https?:\/\//i.test(link)) Qt.openUrlExternally(link)}
             wrapMode: TextEdit.Wrap
