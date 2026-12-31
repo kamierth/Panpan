@@ -4,6 +4,10 @@ umask 077
 cd "$(dirname "$0")"
 build="${RELAY_BUILD_DIR:-$HOME/panpan-build}"
 export PANPAN_SECURITY="${PANPAN_SECURITY:-$HOME/.config/panpan}"
+# Optional per-install proxy for WSL networks without direct HTTPS access.
+if [[ -z "${https_proxy:-}${HTTPS_PROXY:-}" && -s "$PANPAN_SECURITY/https_proxy" ]]; then
+    export https_proxy="$(<"$PANPAN_SECURITY/https_proxy")"
+fi
 export RELAY_DB="${RELAY_DB:-$HOME/.local/share/panpan/chat.db}"
 export RELAY_KEYS="${RELAY_KEYS:-$HOME/.local/share/panpan/api.db}"
 for file in "$PANPAN_SECURITY"/{ready,chat.key,api.key,server.crt,server.key} "$RELAY_DB" "$RELAY_KEYS"; do
