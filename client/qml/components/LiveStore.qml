@@ -508,7 +508,8 @@ Item {
                 let sid="group_"+msg.gid
                 if(msg.removed.includes(s.currentUserId)){
                     s.forgetSession(sid)
-                    s.notice=msg.action==="dissolveGroup"?"群聊已解散":msg.action==="leaveGroup"?"已退出群聊":"你已被移出群聊"
+                    const name="「"+(msg.groupName||msg.gid)+"」"
+                    s.notice=msg.action==="dissolveGroup"?name+"已解散":msg.action==="leaveGroup"?"已退出群聊"+name:"你已被移出群聊"+name
                 }else if(s.activeSessionId===sid)s.refreshGroup()
                 return
             }

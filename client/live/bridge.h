@@ -15,6 +15,7 @@
 #include <QByteArray>
 #include <QSharedPointer>
 #include <QTemporaryDir>
+#include <QCache>
 
 class QWebSocket;
 class QImage;
@@ -45,6 +46,7 @@ public:
 
     // 本地图像处理。
     Q_INVOKABLE QString avatar(QUrl url);       // 转小图 JPEG data URL，≤16000 字符
+    Q_INVOKABLE QString thumbnail(QVariantMap file);
     Q_INVOKABLE void preview(QVariantMap file); // 下载到临时目录、校验为图片后发 previewReady
 
     // 剪贴板图片（截图优先）：读取剪贴板中的图片并写入系统安全临时目录，返回 {url,name}；
@@ -57,6 +59,7 @@ signals:
     void frame(QVariantMap msg);      // 收到的所有「非文件协议」原始帧
     void problem(QString text);       // 错误/异常，中文可显示
     void progress(QString text);      // 进度提示
+    void thumbnailReady(QString fid, QString source);
     void previewReady(QUrl url);      // 预览图片已就绪（本地临时文件）
     void fileUploaded(QString fid, QString name, bool image, QString kind, QString target);
 
@@ -67,7 +70,7 @@ private slots:
     void onSocketError();
 
 private:
-    enum class FileJobKind { Upload, Download, Preview };
+    enum class FileJobKind { Upload, Download, Preview, Thumbnail };
 
     struct FileJob
     {
@@ -113,6 +116,7 @@ private:
     bool m_manualClose = false;
     quint64 m_seq = 0;
     QHash<QString, QSharedPointer<FileJob>> m_jobs; // 请求 id -> 文件作业
+    QCache<QString, QString> m_thumbnails{128};
     QTemporaryDir m_pasteDir;
 
 };

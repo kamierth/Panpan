@@ -40,11 +40,13 @@ async def run():
         await a.expect_error("kickMember", gid=gid, uid=owner)
         await a.call("kickMember", gid=gid, uid=member)
         event = await b.wait_push(lambda f: f.get("type") == "membershipChanged")
-        assert event["removed"] == [member]
+        assert event["removed"] == [member] and "_notice" not in event
+        assert "移出了群聊" in (await a.call("history", **group))["messages"][-1]["text"]
         await b.expect_error("history", **group)
         await b.expect_error("readFile", fid=fid, index=0)
         await b.call("join", gid=gid)
         await b.call("leaveGroup", gid=gid)
+        assert "退出了群聊" in (await a.call("history", **group))["messages"][-1]["text"]
         await b.expect_error("send", **group, text="不应成功")
         await b.call("join", gid=gid)
         await a.call("dissolveGroup", gid=gid)

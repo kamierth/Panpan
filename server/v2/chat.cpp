@@ -542,8 +542,14 @@ Json::Value removeMember(sqlite3* db, const std::string& uid, const Json::Value&
     del.bindInt64(2, gid);
     del.exec();
   }
-  tx.commit();
+  const auto name = getUser(db, std::to_string(victim))["name"].asString();
+  const auto text = leaving ? "「" + name + "」退出了群聊"
+                            : "群主「" + getUser(db, uid)["name"].asString() + "」将「" + name + "」移出了群聊";
+  std::vector<std::string> remaining;
   Json::Value out;
+  out["_notice"] = addGroupSystemNotice(db, gid, text, remaining);
+  out["groupName"] = group["name"];
+  tx.commit();
   out["gid"] = std::to_string(gid);
   out["removed"].append(Json::Value(std::to_string(victim)));
   return out;
@@ -589,6 +595,7 @@ Json::Value opDissolveGroup(sqlite3* db, const std::string& uid, const Json::Val
   Json::Value out;
   out["gid"] = std::to_string(gid);
   Json::Value removed(Json::arrayValue);
+  out["groupName"] = cur["name"];
   for (const auto& u : recipients) removed.append(Json::Value(u));
   out["removed"] = std::move(removed);
   return out;

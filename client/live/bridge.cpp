@@ -128,6 +128,7 @@ void Bridge::onDisconnected()
     setConnected(false);
     const bool hadJobs = !m_jobs.isEmpty();
     m_jobs.clear();
+    m_thumbnails.clear();
 
     if (!manual) {
         if (hadJobs)
@@ -301,6 +302,21 @@ void Bridge::download(QVariantMap file, QUrl dest)
     requestNextBlock(job);
 }
 
+QString Bridge::thumbnail(QVariantMap file)
+{
+    const auto fid = file.value("fid").toString();
+    if (!m_connected || fid.isEmpty()) return {};
+    if (auto cached = m_thumbnails.object(fid)) return *cached;
+    for (const auto &existing : std::as_const(m_jobs))
+        if (existing->jobType == FileJobKind::Thumbnail && existing->fid == fid) return {};
+    auto job = QSharedPointer<FileJob>::create();
+    job->jobType = FileJobKind::Thumbnail;
+    job->fid = fid;
+    job->expected = file.value("size").toLongLong();
+    requestNextBlock(job);
+    return {};
+}
+
 void Bridge::preview(QVariantMap file)
 {
     if (!requireConnected())
@@ -336,6 +352,10 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
 {
     const QString type = msg.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("error")) {
+        if (job->jobType == FileJobKind::Thumbnail) {
+            emit thumbnailReady(job->fid, {});
+            return;
+        }
         if (!job->nonce.isEmpty())
             emit frame(QVariantMap{{"type","uploadAck"},{"id",job->nonce},{"ok",false}});
         emit problem(msg.value(QStringLiteral("message")).toString());
@@ -392,7 +412,9 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
 
         job->acc.append(chunk);
         const qint64 got = job->acc.size();
-        if (job->expected > 0)
+        if (job->jobType == FileJobKind::Thumbnail) {
+            if (got > kMaxFileSize) { emit thumbnailReady(job->fid, {}); return; }
+        } else if (job->expected > 0)
             emit progress(QStringLiteral("已接收 %1 / %2 字节").arg(got).arg(job->expected));
         else
             emit progress(QStringLiteral("已接收 %1 字节").arg(got));
@@ -411,6 +433,27 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
 
 void Bridge::finishDownload(const QSharedPointer<FileJob> &job)
 {
+    if (job->jobType == FileJobKind::Thumbnail) {
+        QBuffer buffer(&job->acc);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer);
+        reader.setAutoTransform(true);
+        const auto size = reader.size();
+        QString src;
+        if (size.isValid() && qint64(size.width()) * size.height() <= 40000000 &&
+            QList<QByteArray>{"png","jpeg","webp","gif","bmp"}.contains(reader.format())) {
+            if (size.width()>520 || size.height()>440)
+                reader.setScaledSize(size.scaled(520,440,Qt::KeepAspectRatio));
+            QBuffer png;
+            png.open(QIODevice::WriteOnly);
+            if (reader.read().save(&png,"PNG")) {
+                src = "data:image/png;base64," + QString::fromLatin1(png.data().toBase64());
+                m_thumbnails.insert(job->fid, new QString(src), 1 + src.size()/131072);
+            }
+        }
+        emit thumbnailReady(job->fid, src);
+        return;
+    }
     if (job->jobType == FileJobKind::Preview) {
         // 校验为图片
         QBuffer buffer;
@@ -460,17 +503,37 @@ void Bridge::finishDownload(const QSharedPointer<FileJob> &job)
 
 // ---- 剪贴板图片 ----
 
+static QUrl copiedFile(const QMimeData *mime)
+{
+    if (!mime) return {};
+    const auto urls = mime->urls();
+    if (!urls.isEmpty()) return urls.first();
+    const QString text = mime->text().trimmed();
+    if (text.startsWith("file:///", Qt::CaseInsensitive)) return QUrl(text);
+    return {};
+}
+
 bool Bridge::clipboardHasImage()
 {
     const QClipboard *clip = QGuiApplication::clipboard();
     const QMimeData *mime = clip ? clip->mimeData() : nullptr;
-    return mime && mime->hasImage();
+    return mime && (mime->hasImage() || copiedFile(mime).isLocalFile());
 }
 
 QVariantMap Bridge::clipboardImage()
 {
     QClipboard *clip = QGuiApplication::clipboard();
     const QMimeData *mime = clip ? clip->mimeData() : nullptr;
+    const auto url = copiedFile(mime);
+    if (url.isLocalFile()) {
+        const QFileInfo info(url.toLocalFile());
+        if (mime->urls().size()>1 || !url.host().isEmpty() || info.filePath().startsWith("//") ||
+            !info.isFile() || info.size()>kMaxFileSize || !QImageReader(info.filePath()).canRead()) {
+            emit problem(QStringLiteral("请粘贴一张 8 MiB 以内的本地图片，其他文件请用附件发送"));
+            return {{"handled",true}};
+        }
+        return {{"url",url},{"name",info.fileName()}};
+    }
     if (!mime || !mime->hasImage())
         return {};
 

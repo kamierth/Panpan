@@ -670,9 +670,12 @@ private:
                     }
                 }
                 auto event=data;
+                event.removeMember("_notice");
                 event["type"]="membershipChanged";
                 event["action"]=op;
                 for(auto& c:online.collect(recipients))sendJson(c,event);
+                // Only remaining members should receive a chat message.
+                for(const auto& u:data["removed"]) std::erase(recipients,u.asString());
             }
             if (op=="history") {
                 if(t.req["kind"]=="group"){
@@ -690,6 +693,8 @@ private:
                 auto event=data;
                 event["type"]="recalled";
                 for(auto& c:online.collect(recipients))sendJson(c,event);
+                // Only remaining members should receive a chat message.
+                for(const auto& u:data["removed"]) std::erase(recipients,u.asString());
             }
             if (op == "profile") {
                 sqlite3_stmt* q = nullptr;

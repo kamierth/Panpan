@@ -56,7 +56,8 @@ Item {
     readonly property bool isMultiLineOrCode: !!quote || hasCodeSegment || root.rawText.indexOf("\n") >= 0
                                               || (singleLineMetrics.advanceWidth + 28 > maxBubbleWidth)
 
-    readonly property int resolvedBubbleWidth: isMultiLineOrCode
+    readonly property bool picture: !!attachment?.image
+    readonly property int resolvedBubbleWidth: picture ? Math.min(282,maxBubbleWidth) : isMultiLineOrCode
                                                ? maxBubbleWidth
                                                : Math.max(44, Math.min(maxBubbleWidth, Math.ceil(singleLineMetrics.advanceWidth) + 28))
 
@@ -213,14 +214,46 @@ Item {
                             }
                             TapHandler {enabled:!!root.quote?.image && !!root.quote?.fid;onTapped:wire.preview(root.quote)}
                         }
+                        Item {
+                            id: photoView
+                            visible: root.picture
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 184
+                            property string fid: root.picture ? String(root.attachment.fid) : ""
+                            property bool failed: false
+                            function load(){
+                                failed=false
+                                thumb.source=fid && !demoMode && wire.connected ? wire.thumbnail(root.attachment) : ""
+                            }
+                            onFidChanged: Qt.callLater(load)
+                            Connections {
+                                target: photoView.fid && !demoMode ? wire : null
+                                ignoreUnknownSignals:true
+                                function onThumbnailReady(id,src){
+                                    if(id!==photoView.fid)return
+                                    thumb.source=src
+                                    photoView.failed=!src
+                                }
+                                function onConnectedChanged(){if(wire.connected)photoView.load()}
+                            }
+                            Image {
+                                id:thumb;anchors.fill:parent;fillMode:Image.PreserveAspectFit
+                                cache:false;asynchronous:true
+                            }
+                            Text {
+                                anchors.centerIn:parent;visible:thumb.status!==Image.Ready
+                                color:Theme.textSecondary
+                                text:photoView.failed||thumb.status===Image.Error?"点击查看原图":"图片加载中…"
+                            }
+                            TapHandler {onTapped:root.retrieve(true)}
+                        }
                         Row {
-                            visible: !!root.attachment
+                            visible: !!root.attachment && !root.picture
                             spacing: 14
-                            Text {visible:!!root.attachment?.image;text:"查看图片";color:Theme.accent;TapHandler{onTapped:root.retrieve(true)}}
                             Text {text:"另存为";color:Theme.accent;TapHandler{onTapped:root.retrieve(false)}}
                         }
                         TextEdit {
-                            visible: !root.markdown && !root.hasCodeSegment
+                            visible: !root.picture && !root.markdown && !root.hasCodeSegment
                             Layout.fillWidth: true
                             readOnly: true
                             text: root.rawText

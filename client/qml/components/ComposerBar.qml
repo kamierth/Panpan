@@ -131,6 +131,7 @@ Rectangle {
             return;
         }
         var img = wire.clipboardImage();
+        if (img && img.handled) return;
         if (img && img.url) {
             root.pendingImage = { localUrl: img.url, name: img.name || "粘贴图片.png" };
         } else {
