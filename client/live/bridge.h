@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QByteArray>
 #include <QSharedPointer>
+#include <QTemporaryDir>
 
 class QWebSocket;
 class QImage;
@@ -39,12 +40,17 @@ public:
     Q_INVOKABLE QString request(QString op, QVariantMap args);
 
     // 文件协议：上传/下载均逐块确认（每块原始 24576 字节，base64 传输）。
-    Q_INVOKABLE void upload(QUrl url, QString kind, QString target, bool image);
+    Q_INVOKABLE bool upload(QUrl url, QString kind, QString target, bool image, QString nonce = QString());
     Q_INVOKABLE void download(QVariantMap file, QUrl dest);
 
     // 本地图像处理。
     Q_INVOKABLE QString avatar(QUrl url);       // 转小图 JPEG data URL，≤16000 字符
     Q_INVOKABLE void preview(QVariantMap file); // 下载到临时目录、校验为图片后发 previewReady
+
+    // 剪贴板图片（截图优先）：读取剪贴板中的图片并写入系统安全临时目录，返回 {url,name}；
+    // 无图片/图片无效返回空 map。调用方先预览、确认后才上传发送，绝不自动发送。
+    Q_INVOKABLE QVariantMap clipboardImage();
+    Q_INVOKABLE bool clipboardHasImage(); // 剪贴板是否含图片（无副作用，供右键粘贴菜单判断可用性）
 
 signals:
     void connectedChanged();
@@ -75,6 +81,7 @@ private:
         QByteArray data;      // 待上传完整内容（≤8 MiB）
         qint64 total = 0;
         int nextIndex = 0;    // 下一块序号（上传为待发送序号，下载为待请求序号）
+        QString nonce;
         QString fid;
 
         // download / preview
@@ -106,6 +113,8 @@ private:
     bool m_manualClose = false;
     quint64 m_seq = 0;
     QHash<QString, QSharedPointer<FileJob>> m_jobs; // 请求 id -> 文件作业
+    QTemporaryDir m_pasteDir;
+
 };
 
 } // namespace relay

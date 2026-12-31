@@ -19,8 +19,8 @@ Item {
         for(let key in drafts)if(drafts[key].sid===sid)delete drafts[key]
         refreshStreams()
     }
-    function requested(requestId,bid,name) {
-        questions=questions.concat([{requestId,sid:activeSessionId,bid:String(bid),name,until:Date.now()+125000}])
+    function requested(requestId,bid,name,sid) {
+        questions=questions.concat([{requestId,sid,bid:String(bid),name,until:Date.now()+125000}])
     }
     function acknowledged(requestId,mid) {
         if(mid)questions=questions.map(v=>v.requestId===requestId?Object.assign({},v,{mid}):v)

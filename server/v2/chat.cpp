@@ -242,6 +242,15 @@ bool isMember(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 uid) {
   return st.step();
 }
 
+// 操作前全体成员 uid 字符串列表（升序），供 gateway 推送 membershipChanged。
+std::vector<std::string> memberUidStrings(sqlite3* db, sqlite3_int64 gid) {
+  std::vector<std::string> uids;
+  Stmt st(db, "SELECT uid FROM group_members WHERE gid = ? ORDER BY uid");
+  st.bindInt64(1, gid);
+  while (st.step()) uids.push_back(std::to_string(st.colInt64(0)));
+  return uids;
+}
+
 // 成员列表：只取 uid，逐个经 accounts 的 getUser 还原 User，避免直接读 users 表。
 Json::Value membersOf(sqlite3* db, sqlite3_int64 gid) {
   std::vector<std::string> uids;
@@ -501,6 +510,87 @@ Json::Value opGroup(sqlite3* db, const std::string& uid, const Json::Value& req)
   Json::Value out;
   out["group"] = getGroup(db, gid);
   out["members"] = membersOf(db, gid);
+  return out;
+}
+
+// 权限分别验证，退出和移出共用同一条清理路径。
+Json::Value removeMember(sqlite3* db, const std::string& uid, const Json::Value& req,
+                         std::vector<std::string>& recipients) {
+  const auto me = parseId(uid);
+  const auto gid = parseId(req.get("gid", "").asString());
+  const bool leaving = req["op"] == "leaveGroup";
+  const auto victim = leaving ? me : parseId(req.get("uid", "").asString());
+  const auto group = getGroup(db, gid);
+  const auto owner = parseId(group["owner"].asString());
+  if (group.get("privateAI", false).asBool())
+    throw std::invalid_argument("私聊 AI 不支持管理成员");
+  if (!leaving && owner != me)
+    throw std::invalid_argument("仅群主可移出成员");
+  if (victim == owner)
+    throw std::invalid_argument("群主不能退出或移出自己，请解散群聊");
+  if (!isMember(db, gid, victim))
+    throw std::invalid_argument("该成员不在群内");
+
+  recipients = memberUidStrings(db, gid);
+  Tx tx(db);
+  for (const auto sql : {
+      "DELETE FROM group_members WHERE uid=? AND gid=?",
+      "DELETE FROM read_state WHERE uid=? AND kind='group' AND target=?",
+      "DELETE FROM hidden_sessions WHERE uid=? AND kind='group' AND target=?"}) {
+    Stmt del(db, sql);
+    del.bindInt64(1, victim);
+    del.bindInt64(2, gid);
+    del.exec();
+  }
+  tx.commit();
+  Json::Value out;
+  out["gid"] = std::to_string(gid);
+  out["removed"].append(Json::Value(std::to_string(victim)));
+  return out;
+}
+
+// 群主解散群聊：事务内清理该群全部关联数据，但绝不删除用户或配置。
+Json::Value opDissolveGroup(sqlite3* db, const std::string& uid, const Json::Value& req,
+                            std::vector<std::string>& recipients) {
+  const sqlite3_int64 me = parseId(uid);
+  const sqlite3_int64 gid = parseId(req.get("gid", "").asString());
+
+  Json::Value cur = getGroup(db, gid);
+  if (cur.get("privateAI", false).asBool())
+    throw std::invalid_argument("私聊 AI 群不支持解散");
+  if (parseId(cur["owner"].asString()) != me)
+    throw std::invalid_argument("仅群主可解散群聊");
+
+  recipients = memberUidStrings(db, gid);  // 操作前全体成员
+
+  {
+    Tx tx(db);
+    // 先删文件分块与台账，再删消息；消息删除经外键级联清理
+    // message_quotes / bot_requests / bot_answers（bot_answers 同时引用
+    // messages.mid 与 bot_requests.mid，均由 ON DELETE CASCADE 处理）。
+    for (const char* sql : {
+        "DELETE FROM file_parts WHERE fid IN (SELECT fid FROM files WHERE kind='group' AND target=?)",
+        "DELETE FROM files WHERE kind='group' AND target=?",
+        "DELETE FROM messages WHERE kind='group' AND target=?",
+        "DELETE FROM read_state WHERE kind='group' AND target=?",
+        "DELETE FROM hidden_sessions WHERE kind='group' AND target=?",
+        "DELETE FROM bot_memory WHERE gid=?",
+        "DELETE FROM bot_numbers WHERE gid=?",
+        "DELETE FROM bots WHERE gid=?",
+        "DELETE FROM group_members WHERE gid=?",
+        "DELETE FROM groups WHERE gid=? AND private_ai=0"}) {
+      Stmt del(db, sql);
+      del.bindInt64(1, gid);
+      del.exec();
+    }
+    tx.commit();
+  }
+
+  Json::Value out;
+  out["gid"] = std::to_string(gid);
+  Json::Value removed(Json::arrayValue);
+  for (const auto& u : recipients) removed.append(Json::Value(u));
+  out["removed"] = std::move(removed);
   return out;
 }
 
@@ -1066,6 +1156,8 @@ Json::Value chat(sqlite3* db, const std::string& uid,
   if (op == "renameGroup") return opRenameGroup(db, uid, req, recipients);
   if (op == "groupAvatar") return opGroupAvatar(db, uid, req, recipients);
   if (op == "join") return opJoin(db, uid, req);
+  if (op == "kickMember" || op == "leaveGroup") return removeMember(db, uid, req, recipients);
+  if (op == "dissolveGroup") return opDissolveGroup(db, uid, req, recipients);
   if (op == "findGroup") {
     const auto group = getGroup(db, parseId(req.get("gid", "").asString()));
     if (group.get("privateAI", false).asBool())

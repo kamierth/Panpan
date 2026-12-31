@@ -134,7 +134,6 @@ Rectangle {
     Timer {id:highlightTimer;interval:2000;onTriggered:root.highlighted=""}
     property string selectedMid:""
     property var selectedAttachment: null
-    property var pendingImageAsk: null
     signal openRoleManagerRequested(string roleId)
     signal openSettingsRequested()
     color: Theme.contentSurface
@@ -571,6 +570,19 @@ Rectangle {
                 Layout.alignment:Qt.AlignHCenter;Layout.fillWidth:false;Layout.preferredWidth:148
                 onClicked:root.backToLatest()
             }
+            LabelText {
+                visible:!demoMode&&!!store.reconnecting
+                text:"连接中断，正在重新连接…";color:Theme.textSecondary;Layout.leftMargin:20
+            }
+            RowLayout {
+                readonly property var failure:demoMode?null:store.failedSends?.[0]
+                id:deliveryNotice
+                visible:!!failure&&!store.reconnecting
+                Layout.fillWidth:true;Layout.leftMargin:20;Layout.rightMargin:14
+                LabelText {text:"发送失败  "+(deliveryNotice.failure?.label||"");color:Theme.statusDanger;Layout.fillWidth:true;elide:Text.ElideRight;maximumLineCount:1}
+                Action {text:"重试";secondary:true;onClicked:store.retrySend(deliveryNotice.failure)}
+                Tool {glyph:"close";hint:"放弃这条消息";onClicked:store.dismissSend(deliveryNotice.failure)}
+            }
             LabelText {visible:store.aiThinking&&!timeline.streams.length;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
                 id:composer
@@ -580,7 +592,7 @@ Rectangle {
                 targetSupportsVision: root.privateAI
                                       ? (root.botList.length > 0 ? root.botList[0].supportsVision !== false : true)
                                       : (composer.activeRole ? composer.activeRole.supportsVision !== false : true)
-                visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || wire.connected)
+                visible:!!current;roles:root.privateAI?[]:root.botList;connected:!!current && (!root.privateAI||root.botList.length>0) && (demoMode || (wire.connected&&!store.reconnecting))
                 onAttach:picture=>root.pick(picture?"picture":"file")
                 sessionKey:store.currentUserId+"/"+store.activeSessionId
                 onManageRolesRequested:root.details()
@@ -596,8 +608,7 @@ Rectangle {
                             Qt.callLater(timeline.jumpToEnd)
                         }else if(imgAtt.localUrl){
                             if(!current)return
-                            root.pendingImageAsk={replyTo:composer.reply?.mid,text:txt,roleId:role,kind:"group",target:current.targetId,name:imgAtt.name}
-                            wire.upload(imgAtt.localUrl,"group",current.targetId,true)
+                            store.queueUpload(imgAtt.localUrl,true,txt,role,composer.reply?.mid)
                         }
                     }else{
                         store.sendMessage(txt,role,"",composer.reply?.mid)
@@ -749,6 +760,42 @@ Rectangle {
         }
     }
     Popup {
+        id:membership;parent:Overlay.overlay;anchors.centerIn:parent;width:354;padding:22
+        modal:true;focus:true;closePolicy:Popup.CloseOnEscape
+        property string op
+        property string gid
+        property string uid
+        property string label
+        function ask(action,member){
+            if(!current||!root.group||root.privateAI||demoMode)return
+            op=action;gid=current.targetId;uid=member?.userId||"";label=member?.name||current.title
+            open()
+        }
+        background:Rectangle {radius:14;color:Theme.cardSurface;border.color:Theme.borderHairline}
+        contentItem:ColumnLayout {
+            spacing:15
+            LabelText {text:(membership.uid?"移出":root.owner?"解散":"退出")+"「"+membership.label+"」？";font.pixelSize:17;font.bold:true;Layout.fillWidth:true;wrapMode:Text.Wrap}
+            LabelText {
+                Layout.fillWidth:true;wrapMode:Text.Wrap;color:Theme.textSecondary
+                text:membership.uid?"移出后，对方将无法继续收发本群消息。":root.owner?"所有成员都将失去此群聊和聊天记录。解散后无法恢复。":"退出后将不再收到本群消息。"
+            }
+            RowLayout {
+                Action {text:"取消";secondary:true;onClicked:membership.close()}
+                Action {
+                    text:membership.uid?"确认移出":root.owner?"确认解散":"确认退出"
+                    background:Rectangle {radius:9;color:Theme.statusDanger}
+                    onClicked:{
+                        membership.close()
+                        if(current?.targetId!==membership.gid)return
+                        const args={gid:membership.gid}
+                        if(membership.uid)args.uid=membership.uid
+                        store.req(membership.op,args)
+                    }
+                }
+            }
+        }
+    }
+    Popup {
         id:removal;parent:Overlay.overlay;anchors.centerIn:parent;width:354;padding:22
         modal:true;focus:true;closePolicy:Popup.CloseOnEscape
         background:Rectangle {radius:14;color:Theme.cardSurface;border.color:Theme.borderHairline}
@@ -875,14 +922,6 @@ Rectangle {
     Connections {
         target:demoMode?null:wire
         function onPreviewReady(url){imageView.source=url;lightbox.open()}
-        function onFileUploaded(fid,name,image,kind,target){
-            if(root.pendingImageAsk && image && kind===root.pendingImageAsk.kind && target===root.pendingImageAsk.target){
-                let p=root.pendingImageAsk
-                root.pendingImageAsk=null
-                store.sendMessage(p.text,p.roleId,fid,p.replyTo)
-                Qt.callLater(timeline.jumpToEnd)
-            }
-        }
     }
     Connections {
         target:demoMode?null:store
@@ -902,10 +941,16 @@ Rectangle {
                 })
             }
         }
+        function onReconnectingChanged(){
+            if(!store.reconnecting)return
+            membership.close();removal.close();root.panel="";records.visible=false
+            root.navigation++;root.historyRows=null;root.highlighted=""
+        }
         function onActiveSessionIdChanged(){
+            membership.close()
             root.navigation++;root.historyRows=null;root.highlighted=""
             if(!records.globalMode||!store.activeSessionId)records.visible=false
-            root.pendingImageAsk=null;actions.close();composer.reply=null}
+            actions.close();composer.reply=null}
         function onBotsChanged(){
             if(root.person?.isBot && root.panel==="person"){
                 let updated=store.bots.find(b=>b.id===root.person.id)
@@ -913,7 +958,7 @@ Rectangle {
             }
             if(composer.activeRole)composer.activeRole=store.bots.find(b=>b.id===composer.activeRole.id)||null
         }
-        function onAuthenticatedChanged(){creationMenu.close();sessionMenu.close();removal.close();newTopicConfirm.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null;root.memoryExpanded=false;root.memoryClearConfirm=false;root.editingGroupName=false;root.pendingImageAsk=null}
+        function onAuthenticatedChanged(){membership.close();creationMenu.close();sessionMenu.close();removal.close();newTopicConfirm.close();root.removing=null;root.panel="";search.clear();composer.drafts={};root.person=null;root.memoryExpanded=false;root.memoryClearConfirm=false;root.editingGroupName=false}
     }
     Files.FileDialog {
         id:picker
@@ -946,7 +991,7 @@ Rectangle {
                 let fname=raw.slice(slash+1)
                 try{fname=decodeURIComponent(fname)}catch(e){}
                 composer.pendingImage={localUrl:selectedFile,name:fname}
-            }else if(current && !privateAI)wire.upload(selectedFile,root.group?"group":"dm",current.targetId,pickerType==="picture")
+            }else if(current && !privateAI)store.queueUpload(selectedFile,pickerType==="picture","","","")
         }
     }
     Files.FileDialog {
@@ -1282,9 +1327,18 @@ Rectangle {
                             AvatarItem {source:modelData.avatarUrl||"";fallbackText:modelData.name.slice(0,1);circle:true;maskColor:Theme.sidebarSurface}
                             LabelText {text:modelData.name;Layout.fillWidth:true}
                             LabelText {text:modelData.isBot?"AI":modelData.userId===current?.ownerId?"群主":"";font.pixelSize:12;color:Theme.accent}
+                            Tool {
+                                visible:!demoMode&&root.owner&&!modelData.isBot&&modelData.userId!==store.currentUserId
+                                glyph:"trash";hint:"移出群聊";onClicked:membership.ask("kickMember",modelData)
+                            }
                         }
                         onClicked:root.openPerson(modelData,"info")
                     }
+                }
+                Action {
+                    visible:!demoMode&&root.panel==="info"&&root.group&&!root.privateAI
+                    secondary:true;danger:true;text:root.owner?"解散群聊":"退出群聊"
+                    onClicked:membership.ask(root.owner?"dissolveGroup":"leaveGroup",null)
                 }
             }
         }

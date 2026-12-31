@@ -247,7 +247,7 @@ struct Tx {
 
   explicit Tx(sqlite3* d) : db(d) {
     char* err = nullptr;
-    if (sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, &err) != SQLITE_OK) {
+    if (sqlite3_exec(db, "SAVEPOINT file_tx", nullptr, nullptr, &err) != SQLITE_OK) {
       std::string m = err ? err : "开启事务失败";
       sqlite3_free(err);
       throw std::runtime_error(m);
@@ -256,14 +256,14 @@ struct Tx {
   ~Tx() {
     if (!done) {
       char* err = nullptr;
-      sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, &err);
+      sqlite3_exec(db, "ROLLBACK TO file_tx; RELEASE file_tx", nullptr, nullptr, &err);
       sqlite3_free(err);
     }
   }
   void commit() {
     if (done) return;
     char* err = nullptr;
-    if (sqlite3_exec(db, "COMMIT", nullptr, nullptr, &err) != SQLITE_OK) {
+    if (sqlite3_exec(db, "RELEASE file_tx", nullptr, nullptr, &err) != SQLITE_OK) {
       std::string m = err ? err : "提交事务失败";
       sqlite3_free(err);
       throw std::runtime_error(m);
@@ -370,6 +370,35 @@ Json::Value opBegin(sqlite3* db, const std::string& uid, const Json::Value& req)
 
   cleanupExpired(db);
 
+  const auto nonce = req.get("clientNonce", "").asString();
+  if (nonce.size() > 100) throw std::invalid_argument("无效的发送编号");
+  Tx attempt(db);
+  if (!nonce.empty()) {
+    // A lost finish acknowledgement must not cause another upload or message.
+    sqlite3_int64 previous = 0;
+    {
+      Stmt find(db, "SELECT fid FROM upload_attempts WHERE uid=? AND nonce=?");
+      find.bindInt64(1, me);
+      find.bindText(2, nonce);
+      if (find.step()) previous = find.colInt64(0);
+    }
+    if (previous) {
+      const auto old = getFile(db, previous);
+      if (old.state == 1) {
+        Json::Value out;
+        out["fid"] = std::to_string(previous);
+        out["duplicate"] = true;
+        attempt.commit();
+        return out;
+      }
+      for (const auto sql : {"DELETE FROM file_parts WHERE fid=?", "DELETE FROM files WHERE fid=?"}) {
+        Stmt del(db, sql);
+        del.bindInt64(1, previous);
+        del.exec();
+      }
+    }
+  }
+
   {
     Stmt st(db, "SELECT COUNT(*) FROM files WHERE uploader = ? AND state = 0");
     st.bindInt64(1, me);
@@ -380,7 +409,6 @@ Json::Value opBegin(sqlite3* db, const std::string& uid, const Json::Value& req)
 
   sqlite3_int64 fid = 0;
   {
-    Tx tx(db);
     Stmt ins(db,
              "INSERT INTO files(kind, target, uploader, name, size, received, image, "
              "state, mid, created_at) VALUES(?, ?, ?, ?, ?, 0, ?, 0, NULL, ?)");
@@ -393,8 +421,15 @@ Json::Value opBegin(sqlite3* db, const std::string& uid, const Json::Value& req)
     ins.bindInt64(7, nowMs());
     ins.exec();
     fid = sqlite3_last_insert_rowid(db);
-    tx.commit();
+    if (!nonce.empty()) {
+      Stmt save(db, "INSERT INTO upload_attempts VALUES(?,?,?)");
+      save.bindInt64(1, me);
+      save.bindText(2, nonce);
+      save.bindInt64(3, fid);
+      save.exec();
+    }
   }
+  attempt.commit();
 
   Json::Value out;
   out["fid"] = std::to_string(fid);
@@ -547,6 +582,9 @@ void initFiles(sqlite3* db) {
       ");",
       "CREATE INDEX IF NOT EXISTS idx_files_uploader_state ON files(uploader, state);",
       "CREATE INDEX IF NOT EXISTS idx_files_mid ON files(mid);",
+      "CREATE TABLE IF NOT EXISTS upload_attempts ("
+      "uid INTEGER,nonce TEXT,fid INTEGER REFERENCES files(fid) ON DELETE CASCADE,"
+      "PRIMARY KEY(uid,nonce));",
       "CREATE TABLE IF NOT EXISTS file_parts ("
       "fid INTEGER NOT NULL,"
       "idx INTEGER NOT NULL,"

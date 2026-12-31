@@ -124,6 +124,21 @@ Rectangle {
         messageInput.forceActiveFocus();
     }
 
+    // 粘贴（Ctrl+V 与右键菜单共用）：剪贴板含图片时进入 pendingImage 预览（截图优先），否则普通文字粘贴。
+    function pasteFromClipboard() {
+        if (!root.connected || demoMode || !root.allowImages) {
+            messageInput.paste();
+            return;
+        }
+        var img = wire.clipboardImage();
+        if (img && img.url) {
+            root.pendingImage = { localUrl: img.url, name: img.name || "粘贴图片.png" };
+        } else {
+            messageInput.paste();
+        }
+        messageInput.forceActiveFocus();
+    }
+
     function openMentionMenu() {
         root.mentionStartPos = -1;
         mentionPopup.filterKeyword = "";
@@ -144,7 +159,7 @@ Rectangle {
     }
 
     function triggerSend() {
-        if (!root.connected)
+        if (!root.connected || (root.pendingImage && !root.targetSupportsVision))
             return;
         var trimmed = messageInput.text.trim();
         if ((trimmed.length === 0 && root.pendingImage === null) || messageInput.length > 2000)
@@ -253,9 +268,11 @@ Rectangle {
             }
             // 1.5 待发送图片附件芯片
             Rectangle {
+                readonly property bool localPreview: !!root.pendingImage?.localUrl
+                id: attachmentPreview
                 visible: root.pendingImage !== null
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
+                Layout.preferredHeight: localPreview ? 76 : 28
                 radius: 8
                 color: Theme.subtleSurface
                 border.width: 1
@@ -266,7 +283,20 @@ Rectangle {
                     anchors.leftMargin: 8
                     anchors.rightMargin: 5
                     spacing: 6
+                    Image {
+                        objectName: "pasteThumbnail"
+                        visible: attachmentPreview.localPreview
+                        Layout.preferredWidth: 84
+                        Layout.preferredHeight: 64
+                        sourceSize: Qt.size(168,128)
+                        fillMode: Image.PreserveAspectFit
+                        autoTransform: true
+                        asynchronous: true
+                        cache: false
+                        source: root.pendingImage?.localUrl || ""
+                    }
                     LucideIcon {
+                        visible: !attachmentPreview.localPreview
                         width: 13; height: 13
                         name: "image"
                         iconColor: Theme.textSecondary
@@ -406,12 +436,14 @@ Rectangle {
                                 border.color: Theme.borderHairline
                             }
                             readonly property bool hasSelection: messageInput.selectionStart !== messageInput.selectionEnd
+                            property bool canPasteImage: false
+                            onAboutToShow: editMenu.canPasteImage = !demoMode && root.connected && root.allowImages && wire.clipboardHasImage()
                             EditAction { text:"撤销"; glyph:"undo"; keys:"Ctrl+Z"; enabled:messageInput.canUndo; onTriggered:messageInput.undo() }
                             EditAction { text:"重做"; glyph:"redo"; keys:"Ctrl+Y"; enabled:messageInput.canRedo; onTriggered:messageInput.redo() }
                             EditSeparator {}
                             EditAction { text:"剪切"; glyph:"cut"; keys:"Ctrl+X"; enabled:editMenu.hasSelection; onTriggered:messageInput.cut() }
                             EditAction { text:"复制"; glyph:"copy"; keys:"Ctrl+C"; enabled:editMenu.hasSelection; onTriggered:messageInput.copy() }
-                            EditAction { text:"粘贴"; glyph:"paste"; keys:"Ctrl+V"; enabled:messageInput.canPaste; onTriggered:messageInput.paste() }
+                            EditAction { text:"粘贴"; glyph:"paste"; keys:"Ctrl+V"; enabled:messageInput.canPaste || editMenu.canPasteImage; onTriggered:root.pasteFromClipboard() }
                             EditAction { text:"删除"; glyph:"trash"; keys:"Del"; enabled:editMenu.hasSelection; onTriggered:messageInput.remove(messageInput.selectionStart,messageInput.selectionEnd) }
                             EditSeparator {}
                             EditAction { text:"全选"; glyph:"selectAll"; keys:"Ctrl+A"; enabled:messageInput.length>0; onTriggered:messageInput.selectAll() }
@@ -465,6 +497,13 @@ Rectangle {
                             // 中文输入法候选上屏期间绝不拦截键盘事件
                             if (messageInput.inputMethodComposing || messageInput.preeditText.length > 0) {
                                 event.accepted = false;
+                                return;
+                            }
+
+                            // 0. 剪贴板图片粘贴（截图优先）：Ctrl+V 时若剪贴板有图，进入 pendingImage 预览
+                            if (event.key === Qt.Key_V && (event.modifiers & Qt.ControlModifier)) {
+                                root.pasteFromClipboard();
+                                event.accepted = true;
                                 return;
                             }
 
@@ -578,7 +617,7 @@ Rectangle {
                 // 发送按钮
                 Rectangle {
                     id: sendBtn
-                    readonly property bool canSend: root.connected && (messageInput.text.trim().length > 0 || root.pendingImage !== null)
+                    readonly property bool canSend: root.connected && (!root.pendingImage || root.targetSupportsVision) && (messageInput.text.trim().length > 0 || root.pendingImage !== null)
                                                     && messageInput.length <= 2000
                     Layout.alignment: Qt.AlignBottom
                     Layout.preferredWidth: 70

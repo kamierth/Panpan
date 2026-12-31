@@ -17,7 +17,9 @@ async def run():
         group = dict(kind="group",target=gid)
         args = dict(gid=gid,bid=bid)
         before = (await asker.call("send",**group,text="Before123"))["message"]["mid"]
-        data = await asker.call("askBot",**args,text="Question123")
+        data = await asker.call("askBot",**args,text="Question123",clientNonce="question")
+        repeated = await asker.call("askBot",**args,text="Question123",clientNonce="question")
+        assert repeated["duplicate"] and repeated["mid"] == data["message"]["mid"]
         mid = data["message"]["mid"]
         async def answer(client, q):
             f = await client.wait_push(lambda e:e.get("message",{}).get("questionMid")==q,timeout=4)

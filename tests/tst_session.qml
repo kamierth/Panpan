@@ -12,7 +12,9 @@ Item {
         signal problem(string text)
         signal progress(string text)
         function open(){}
-        function request(op,args){return String(++seq)}
+        property var sent:[]
+        function request(op,args){sent.push({op,args,id:String(++seq)});return String(seq)}
+        function upload(url,kind,target,image,nonce){sent.push({op:"upload",nonce});return true}
         function reply(op,id,data){frame({id,op,type:"ok",data})}
     }
     LiveStore {id:live}
@@ -26,6 +28,52 @@ Item {
             live.add({gid:"10",name:"闲聊群"},false)
             live.selectSession("group_9")
             live.applyBots("group_9",[{bid:"4",name:"Deep seek PRO"}])
+        }
+        function test_delivery(){
+            live.selectSession("group_10")
+            wire.sent=[]
+            live.sendMessage("原文","")
+            const first=wire.sent[0]
+            wire.frame({id:first.id,op:"send",type:"error",message:"测试"})
+            tryVerify(()=>wire.sent.filter(x=>x.op==="send").length===2,3000)
+            let second=wire.sent.filter(x=>x.op==="send")[1]
+            compare(second.args.clientNonce,first.args.clientNonce)
+            wire.frame({id:second.id,op:"send",type:"error",message:"测试"})
+            compare(live.failedSends.length,1)
+            live.retrySend(live.failedSends[0])
+            let last=wire.sent[wire.sent.length-1]
+            compare(last.args.clientNonce,first.args.clientNonce)
+            wire.reply("send",last.id,{})
+            compare(live.failedSends.length,0)
+        }
+        function test_resume(){
+            live.authenticated=true;live.resumeToken="token"
+            live.selectSession("group_10")
+            wire.sent=[]
+            live.sendMessage("测试断线","")
+            let nonce=wire.sent[0].args.clientNonce
+            wire.connected=false
+            verify(live.reconnecting)
+            wire.connected=true
+            compare(wire.sent[1].op,"resume")
+            wire.reply("resume",wire.sent[1].id,{user:{uid:"1",name:"当前用户"}})
+            wire.reply("list",wire.sent[2].id,{groups:[{gid:"10",name:"测试"}],peers:[]})
+            verify(!live.reconnecting)
+            compare(live.activeSessionId,"group_10")
+            tryVerify(()=>wire.sent.filter(x=>x.op==="send").length===2,3000)
+            compare(wire.sent.filter(x=>x.op==="send")[1].args.clientNonce,nonce)
+            wire.frame({type:"membershipChanged",gid:"10",action:"kickMember",removed:["1"]})
+            compare(live.activeSessionId,"")
+        }
+        function test_imageTarget(){
+            wire.sent=[]
+            live.queueUpload("file:///photo.png",true,"图片问题","","")
+            live.selectSession("group_10")
+            wire.frame({type:"uploadAck",id:wire.sent[0].nonce,ok:true,fid:"21"})
+            let args=wire.sent.find(x=>x.op==="askBot").args
+            compare(args.gid,"9")
+            compare(args.bid,"4")
+            compare(args.imageFid,"21")
         }
         function test_stream(){
             live.sendMessage("问题","")

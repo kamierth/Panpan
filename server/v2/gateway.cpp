@@ -45,6 +45,7 @@
 #include "files.h"
 #include "memory.h"
 
+#include "recovery.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -354,11 +355,16 @@ public:
     std::once_flag initFlag;
     std::unordered_map<std::int64_t,std::uint64_t> recallEpoch;
     std::atomic<bool> running{false};
+    struct Audience {
+        std::mutex mutex;
+        std::vector<std::string> users;
+    };
     struct Generation {
         std::string asker,owner;
         std::shared_ptr<std::atomic_bool> stopped;
         std::shared_ptr<std::string> partial;
         Json::Value info;
+        std::shared_ptr<Audience> audience;
         bool recalled=false;
     };
     // Owned by the DB worker. Only the atomic cancellation flag crosses threads.
@@ -431,6 +437,7 @@ private:
             execSql(db, "PRAGMA journal_mode=WAL;");
             execSql(db, "PRAGMA foreign_keys=ON;");
             relay::initAccounts(db);
+            relay::initRecovery(db);
             relay::initChat(db);
             relay::initFiles(db);
             relay::initBots(db);
@@ -481,8 +488,10 @@ private:
                 auto uid=sess ? sess->uidLocked() : std::string();
                 if (uid.empty()) { r.error="请先登录"; continue; }
                 try {
-                    // opSend validates before its single INSERT.
+                    relay::Delivery receipt(db,uid,t.req);
+                    if(receipt.duplicate(r.data))continue;
                     r.data=relay::chat(db,uid,t.req,r.recipients);
+                    receipt.commit(r.data);
                 } catch (const std::invalid_argument& e) {
                     r.error=e.what();
                 }
@@ -498,7 +507,7 @@ private:
             if (!r.error.empty()) sendError(t.conn,t.id,t.op,r.error);
             else {
                 sendOk(t.conn,t.id,t.op,r.data);
-                broadcast(r.data["message"],r.recipients);
+                if(!r.recipients.empty())broadcast(r.data["message"],r.recipients);
             }
         }
     }
@@ -509,8 +518,9 @@ private:
 
         const std::string& op = t.op;
         const bool accountOp =
-            op == "register" || op == "login" || op == "profile" || op == "user";
+            op == "resume" || op == "logout" || op == "register" || op == "login" || op == "profile" || op == "user";
         const bool chatOp =
+            op == "kickMember" || op == "leaveGroup" || op == "dissolveGroup" ||
             op == "create" || op == "renameGroup" || op == "groupAvatar" ||
             op == "join" || op == "group" || op == "list" ||
             op == "hideSession" || op == "restoreSession" ||
@@ -529,12 +539,19 @@ private:
             return;
         }
         // 仅 register/login 允许未登录；其余操作须已绑定身份。
-        if (op != "register" && op != "login" && uid.empty()) {
+        if (op != "register" && op != "login" && op != "resume" && uid.empty()) {
             sendError(t.conn, t.id, op, "请先登录");
             return;
         }
 
         try {
+            if(op=="logout"){
+                relay::revokeSession(db,uid,t.req.get("token","").asString());
+                online.remove(uid,t.conn);
+                sess->setUid("");
+                sendOk(t.conn,t.id,op,Json::Value(Json::objectValue));
+                return;
+            }
             if (op == "stopBot") {
                 auto it=generating.find(t.req.get("questionMid","").asString());
                 if(it==generating.end() || (it->second.owner!=uid && it->second.asker!=uid))
@@ -589,7 +606,17 @@ private:
             std::string removedBotDisplay;
             if (op == "removeBot")
                 removedBotDisplay = botDisplayName(t.req);
-            if (configOp)
+            relay::Delivery receipt(db,uid,t.req);
+            if(receipt.duplicate(data)){
+                sendOk(t.conn,t.id,op,data);
+                return;
+            }
+            if(op=="resume"){
+                auto token=t.req.get("token","").asString();
+                data["user"]=relay::getUser(db,relay::resumeSession(db,token));
+                data["token"]=token;
+            }
+            else if (configOp)
                 data = relay::configs(db,uid,t.req);
             else if (accountOp)
                 data = relay::accounts(db, uid, t.req);
@@ -606,10 +633,12 @@ private:
                 data = relay::bots(db, uid, t.req, recipients);
 
             // 登录/注册成功后从 data.user.uid 绑定身份到当前连接。
-            if ((op == "register" || op == "login") && sess &&
+            if ((op == "register" || op == "login" || op=="resume") && sess &&
                 data.isMember("user") && data["user"].isMember("uid") &&
                 data["user"]["uid"].isString()) {
                 const std::string newUid = data["user"]["uid"].asString();
+                if(op!="resume" && t.req.get("rememberSession",false).asBool())
+                    data["token"]=relay::issueSession(db,newUid);
                 const std::string oldUid = sess->uidLocked();
                 if (oldUid != newUid) {
                     if (!oldUid.empty())
@@ -621,10 +650,30 @@ private:
 
             // askBot 特殊处理：提取 prompt 交给 AI、下发前剥离、先广播提问。
             if (op == "askBot") {
-                handleAskBot(t, uid, data, recipients);
+                handleAskBot(t, uid, data, recipients,receipt);
                 return;
             }
 
+            receipt.commit(data);
+            if(op=="kickMember" || op=="leaveGroup" || op=="dissolveGroup"){
+                const auto gid=data["gid"].asString();
+                for(auto& [mid,g]:generating){
+                    if(g.info["gid"]!=gid)continue;
+                    std::lock_guard<std::mutex> lock(g.audience->mutex);
+                    for(const auto& u:data["removed"]){
+                        auto victim=u.asString();
+                        std::erase(g.audience->users,victim);
+                        if(victim==g.asker || op=="dissolveGroup"){
+                            g.recalled=true;
+                            g.stopped->store(true);
+                        }
+                    }
+                }
+                auto event=data;
+                event["type"]="membershipChanged";
+                event["action"]=op;
+                for(auto& c:online.collect(recipients))sendJson(c,event);
+            }
             if (op=="history") {
                 if(t.req["kind"]=="group"){
                     auto& active=data["generations"]=Json::Value(Json::arrayValue);
@@ -715,7 +764,7 @@ private:
     // askBot：bots 返回 {message,prompt,botName,botAvatar,cid,owner,imageFid}，
     // prompt/cid/owner/imageFid 禁止下发；imageFid 触发多模态视觉（先校验再广播）。
     void handleAskBot(const Task& t, const std::string& uid, const Json::Value& data,
-                      const std::vector<std::string>& recipients) {
+                      const std::vector<std::string>& recipients,relay::Delivery& receipt) {
         const std::string prompt = data.isMember("prompt") && data["prompt"].isString()
                                        ? data["prompt"].asString()
                                        : std::string();
@@ -783,6 +832,7 @@ private:
         resp.removeMember("prompt");    // 绝不把 prompt 暴露给客户端。
         resp.removeMember("imageFid");  // 内部字段，剥离。
 
+        receipt.commit(data);
         sendOk(t.conn, t.id, "askBot", resp);
 
         // 先广播提问（data.message 为提问消息，含发件人）。
@@ -797,7 +847,9 @@ private:
         req["asker"]=asker;
         auto partial=std::make_shared<std::string>();
         auto stopped=std::make_shared<std::atomic_bool>(false);
-        auto push = [this, recipients, gid, bid, questionMid, stopped, partial](const std::string& part) {
+        auto audience=std::make_shared<Audience>();
+        audience->users=recipients;
+        auto push = [this, audience, gid, bid, questionMid, stopped, partial](const std::string& part) {
             if (!part.empty() && stopped->load()) return;
             if (!part.empty()) partial->append(part);
             Json::Value ev;
@@ -807,7 +859,8 @@ private:
             ev["questionMid"] = std::to_string(questionMid);
             ev["text"] = part;
             const auto payload = jsonStr(ev);
-            for (auto& c : online.collect(recipients))
+            std::lock_guard<std::mutex> lock(audience->mutex);
+            for (auto& c : online.collect(audience->users))
                 if (c && c->connected()) c->send(payload);
         };
         auto cancel = [push] { push(""); };
@@ -841,7 +894,7 @@ private:
             info["mid"]=key;
             info["name"]=data["botName"];
             info["asker"]=asker;
-            generating[key]={asker,owner,stopped,partial,info};
+            generating[key]={asker,owner,stopped,partial,info,audience};
             for(auto& c:online.collect({asker,owner})) sendJson(c,info);
         }
         else

@@ -8,6 +8,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(Drogon CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+find_package(OpenSSL REQUIRED)
 find_package(CURL 7.85 REQUIRED)
 
 find_path(CIPHER_INCLUDE sqlite3.h PATH_SUFFIXES sqlcipher REQUIRED)
@@ -22,6 +23,7 @@ add_executable(relaychat
     server/main.cpp
     server/ai.cpp
     server/ai_http.cpp
+    server/v2/recovery.cpp
     server/v2/accounts.cpp
     server/v2/chat.cpp
     server/v2/files.cpp
@@ -41,5 +43,6 @@ target_link_libraries(relaychat PRIVATE
     Drogon::Drogon
     Threads::Threads
     CURL::libcurl
+    OpenSSL::Crypto
     ${SODIUM_LIBRARY}
 )

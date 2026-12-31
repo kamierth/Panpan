@@ -18,6 +18,10 @@
 #include <QCoreApplication>
 #include <QSslConfiguration>
 #include <QSslCertificate>
+#include <QGuiApplication>
+#include <QClipboard>
+#include <QUuid>
+#include <QMimeData>
 
 namespace relay {
 
@@ -75,6 +79,10 @@ void Bridge::open()
     connect(m_socket, &QWebSocket::errorOccurred, this, &Bridge::onSocketError);
 
     emit progress(QStringLiteral("正在连接服务器…"));
+    QTimer::singleShot(12000, m_socket, [socket=m_socket] {
+        if (socket->state()!=QAbstractSocket::ConnectedState)
+            socket->abort();
+    });
     m_socket->open(QUrl(kServerUrl));
 }
 
@@ -191,39 +199,40 @@ bool Bridge::isFileOp(const QString &op)
 
 // ---- 文件上传 ----
 
-void Bridge::upload(QUrl url, QString kind, QString target, bool image)
+bool Bridge::upload(QUrl url, QString kind, QString target, bool image, QString nonce)
 {
     if (!requireConnected())
-        return;
+        return false;
     if (kind != QLatin1String("dm") && kind != QLatin1String("group")) {
         emit problem(QStringLiteral("消息类型需为 dm 或 group"));
-        return;
+        return false;
     }
     if (target.trimmed().isEmpty()) {
         emit problem(QStringLiteral("缺少目标账号或群号"));
-        return;
+        return false;
     }
 
     const QString path = localPath(url);
     if (path.isEmpty()) {
         emit problem(QStringLiteral("无法读取本地文件"));
-        return;
+        return false;
     }
 
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         emit problem(QStringLiteral("无法打开文件"));
-        return;
+        return false;
     }
     const QByteArray data = file.read(kMaxFileSize + 1);
     file.close();
 
     if (data.size() < kMinFileSize || data.size() > kMaxFileSize) {
         emit problem(QStringLiteral("请选择非空文件，最大 8 MiB"));
-        return;
+        return false;
     }
 
     QSharedPointer<FileJob> job = QSharedPointer<FileJob>::create();
+    job->nonce = nonce;
     job->jobType = FileJobKind::Upload;
     job->target = target.trimmed();
     job->kind = kind;
@@ -240,8 +249,10 @@ void Bridge::upload(QUrl url, QString kind, QString target, bool image)
     params.insert(QStringLiteral("size"), static_cast<double>(data.size()));
     params.insert(QStringLiteral("image"), image);
 
+    if (!nonce.isEmpty()) params.insert(QStringLiteral("clientNonce"), nonce);
     sendFileRequest(QStringLiteral("beginFile"), params, job);
     emit progress(QStringLiteral("开始上传 %1（%2 字节）").arg(job->name).arg(data.size()));
+    return true;
 }
 
 void Bridge::sendPart(const QSharedPointer<FileJob> &job)
@@ -325,6 +336,8 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
 {
     const QString type = msg.value(QStringLiteral("type")).toString();
     if (type == QLatin1String("error")) {
+        if (!job->nonce.isEmpty())
+            emit frame(QVariantMap{{"type","uploadAck"},{"id",job->nonce},{"ok",false}});
         emit problem(msg.value(QStringLiteral("message")).toString());
         return;
     }
@@ -341,6 +354,11 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
                 emit problem(QStringLiteral("服务端未返回文件编号"));
                 return;
             }
+            if (data.value("duplicate").toBool()) {
+                emit progress(QStringLiteral("上传完成"));
+                emit frame(QVariantMap{{"type","uploadAck"},{"id",job->nonce},{"ok",true},{"fid",job->fid}});
+                return;
+            }
             sendPart(job);
         } else if (op == QLatin1String("partFile")) {
             if (static_cast<qint64>(job->nextIndex) * kPartBytes < job->total)
@@ -348,12 +366,16 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
             else {
                 QJsonObject params;
                 params.insert(QStringLiteral("fid"), job->fid);
+                if (!job->nonce.isEmpty()) params.insert(QStringLiteral("clientNonce"), job->nonce);
                 sendFileRequest(QStringLiteral("finishFile"), params, job);
                 emit progress(QStringLiteral("正在完成上传…"));
             }
         } else if (op == QLatin1String("finishFile")) {
             emit progress(QStringLiteral("上传完成"));
-            emit fileUploaded(job->fid, job->name, job->image, job->kind, job->target);
+            const auto fid = data.value("fid", job->fid).toString();
+            if (!job->nonce.isEmpty())
+                emit frame(QVariantMap{{"type","uploadAck"},{"id",job->nonce},{"ok",true},{"fid",fid}});
+            emit fileUploaded(fid, job->name, job->image, job->kind, job->target);
             emit frame(msg); // 成功传出 finishFile 帧（data.message 含 file 字段）
         }
         return;
@@ -434,6 +456,53 @@ void Bridge::finishDownload(const QSharedPointer<FileJob> &job)
         return;
     }
     emit progress(QStringLiteral("下载完成：%1").arg(job->destPath));
+}
+
+// ---- 剪贴板图片 ----
+
+bool Bridge::clipboardHasImage()
+{
+    const QClipboard *clip = QGuiApplication::clipboard();
+    const QMimeData *mime = clip ? clip->mimeData() : nullptr;
+    return mime && mime->hasImage();
+}
+
+QVariantMap Bridge::clipboardImage()
+{
+    QClipboard *clip = QGuiApplication::clipboard();
+    const QMimeData *mime = clip ? clip->mimeData() : nullptr;
+    if (!mime || !mime->hasImage())
+        return {};
+
+    const QImage image = clip->image();
+    if (image.isNull())
+        return {};
+
+    // 每次粘贴独立存放，后一次粘贴不能破坏仍在重试的图片。
+    if (!m_pasteDir.isValid()) {
+        emit problem(QStringLiteral("无法创建图片缓存目录"));
+        return {};
+    }
+    const QString path = m_pasteDir.filePath(QUuid::createUuid().toString(QUuid::WithoutBraces) + ".png");
+
+    {
+        QSaveFile out(path);
+        if (!out.open(QIODevice::WriteOnly) || !image.save(&out, "PNG") || !out.commit()) {
+            emit problem(QStringLiteral("无法保存剪贴板图片"));
+            return {};
+        }
+    }
+
+    if (QFileInfo(path).size() > kMaxFileSize) {
+        QFile::remove(path);
+        emit problem(QStringLiteral("图片过大，请粘贴 8 MiB 以内的图片"));
+        return {};
+    }
+
+    QVariantMap result;
+    result.insert(QStringLiteral("url"), QUrl::fromLocalFile(path));
+    result.insert(QStringLiteral("name"), QStringLiteral("粘贴图片.png"));
+    return result;
 }
 
 // ---- 头像缩略 ----

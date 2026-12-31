@@ -5,6 +5,33 @@ Item {
     id: s
     visible: false
     property bool authenticated: false
+    property string resumeToken:""
+    property bool reconnecting:false
+    readonly property var failedSends:outbox.items.filter(x=>x.failed&&x.sid===activeSessionId)
+    function retrySend(item){outbox.retry(item)}
+    function dismissSend(item){outbox.items=outbox.items.filter(x=>x!==item)}
+    DeliveryQueue {
+        id:outbox
+        ready:wire.connected&&!s.reconnecting
+        onExpired:id=>{delete s.pending[id];generations.failed(id)}
+        onDispatch:item=>{
+            if(item.op==="upload"){
+                const a=item.args
+                item.due=Date.now()+120000
+                if(wire.upload(a.url,a.kind,a.target,a.image,a.clientNonce))item.id=a.clientNonce
+                return
+            }
+            let id=s.req(item.op,item.args,d=>{
+                if(item.op==="askBot"){
+                    if(d.duplicate)generations.failed(id)
+                    else generations.acknowledged(id,d.message?.mid)
+                }
+                if(d.duplicate&&item.sid===s.activeSessionId)s.selectSession(item.sid)
+            })
+            item.id=id||""
+            if(id&&item.op==="askBot")generations.requested(id,item.args.bid,item.label,item.sid)
+        }
+    }
     property real clockOffset:0
     property string currentUserId: ""
     property string currentUserName: ""
@@ -96,6 +123,7 @@ Item {
     signal entered()
     signal contact(var person)
     function req(op,args,done) {
+        if(reconnecting&&op!=="resume"&&op!=="list")return
         if(!wire.connected){notice="服务未连接，请先启动服务";wire.open();return}
         let id=wire.request(op,args)
         if(id && done)pending[id]=done
@@ -122,7 +150,8 @@ Item {
     function person(u){return {name:u.name,userId:u.uid,avatarUrl:avatar(u.avatar),isSelf:u.uid===currentUserId}}
     function auth(op,args){
         notice=""
-        req(op,args,d=>{
+        req(op,Object.assign({},args,{rememberSession:true}),d=>{
+            resumeToken=d.token||""
             currentUserId=d.user.uid; currentUserName=d.user.name;currentUserAvatar=avatar(d.user.avatar)
             authenticated=true;loadConfigs()
             if(op==="register")notice="注册成功，个人号码 "+currentUserId+"，请记住此号码"
@@ -158,7 +187,10 @@ Item {
     function removeSession(x){
         let sid=x.sessionId
         let args=x.privateAI?{gid:x.targetId}:{kind:x.chatType==="group"?"group":"dm",target:x.targetId}
-        req(x.privateAI?"deletePrivateBot":"hideSession",args,()=>{
+        req(x.privateAI?"deletePrivateBot":"hideSession",args,()=>forgetSession(sid))
+    }
+    function forgetSession(sid){
+            outbox.forget(sid)
             sessions=sessions.filter(r=>r.sessionId!==sid)
             delete inbox[sid]
             generations.forget(sid)
@@ -167,7 +199,6 @@ Item {
                 cancelLoads();activeMessages=[];bots=[];botMemory=null;botMemoryLoading=false
             }
             entered()
-        })
     }
     function openPrivateChat(uid){
         if(uid===currentUserId){notice="这是你自己的号码";return false}
@@ -354,11 +385,22 @@ Item {
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
         if(ai&&!sys&&push&&!m.questionMid)generations.finishQuestion(sid,String(-Number(m.from)),m.questionMid)
     }
+    function sendCaption(a){
+        let args={kind:a.kind,target:a.target,text:a.text}
+        if(a.replyTo)args.replyTo=String(a.replyTo)
+        outbox.add(a.kind+"_"+a.target,"send",args,a.text)
+    }
+    function queueUpload(url,image,text,role,replyTo){
+        if(!activeSession)return
+        const target=activeSession.targetId
+        const bid=activeSession.privateAI?bots[0]?.id:role
+        if(activeSession.privateAI&&!bid){notice="AI 加载中";return}
+        const args={url,image,target,kind:activeSession.chatType==="group"?"group":"dm",text,bid,replyTo,
+                    name:bots.find(b=>b.id===bid)?.name||"AI"}
+        outbox.add(activeSessionId,"upload",args,(image?"图片":"文件")+" "+String(url).split("/").pop())
+    }
     function generate(args,name){
-        let requestId=req("askBot",args,d=>{
-            generations.acknowledged(requestId,d.message?.mid)
-        })
-        if(requestId)generations.requested(requestId,args.bid,name)
+        outbox.add("group_"+args.gid,"askBot",args,name)
     }
     function sendMessage(text,id,imageFid,replyTo){
         if(!activeSession)return
@@ -379,15 +421,46 @@ Item {
         }else {
             let args={target,kind:activeSession.chatType==="group"?"group":"dm",text}
             if(replyTo)args.replyTo=String(replyTo)
-            req("send",args)
+            outbox.add(activeSessionId,"send",args,text)
         }
     }
     function clearActiveMessages(){inbox[activeSessionId]=[];activeMessages=[]}
     function reset(){
+        reconnecting=false;resumeToken="";outbox.items=[]
         authenticated=false;currentUserId="";currentUserName="";currentUserAvatar=""
         configs=[];sessions=[];activeSession=null;activeSessionId="";activeMessages=[];activeGroupMembers=[];bots=[];inbox={};awaitingSession={};cancelLoads();pending={};generations.reset();transfer="";botMemory=null;botMemoryLoading=false
     }
-    function logout(){reset();wire.close()}
+    function logout(){
+        if(resumeToken&&wire.connected&&!reconnecting)req("logout",{token:resumeToken})
+        reset();wire.close()
+    }
+    function recover(){
+        req("resume",{token:resumeToken},d=>{
+            if(!authenticated||d.user.uid!==currentUserId){reset();return}
+            currentUserName=d.user.name
+            currentUserAvatar=avatar(d.user.avatar)
+            req("list",{},r=>{
+                const previous=activeSessionId
+                reconnecting=false
+                sessions=[];inbox={};activeMessages=[];bots=[];activeGroupMembers=[]
+                for(let g of r.groups)add(g,false)
+                for(let peer of r.peers)add(peer,false)
+                sessions=sessions.slice().sort((a,b)=>(b.lastMid||0)-(a.lastMid||0))
+                outbox.items=outbox.items.filter(item=>sessions.some(row=>row.sessionId===item.sid))
+                if(sessions.some(v=>v.sessionId===previous))selectSession(previous)
+                else {activeSessionId="";activeSession=null}
+                loadConfigs()
+                refreshPresence()
+                notice="已重新连接";transfer=""
+            })
+        })
+    }
+    Timer {
+        // A responsive socket may still have lost the resume or list reply.
+        interval:15000
+        running:s.reconnecting&&wire.connected
+        onTriggered:wire.close()
+    }
     Timer {
         id: retry
         interval: 2000
@@ -399,8 +472,18 @@ Item {
     Connections {
         target:wire
         function onConnectedChanged(){
-            if(wire.connected){s.notice="";s.transfer=""}
+            if(wire.connected){
+                s.notice="";s.transfer=""
+                if(s.reconnecting)s.recover()
+            }
             else if(!demoMode){
+                if(s.authenticated&&s.resumeToken){
+                    s.reconnecting=true
+                    outbox.offline();generations.reset()
+                    s.cancelLoads();s.pending={};s.awaitingSession={}
+                    for(let row of s.sessions)row.pendingRead=false
+                    return
+                }
                 let wasAuthenticated=s.authenticated
                 s.reset()
                 s.notice=wasAuthenticated?"已断开，请重新登录":""
@@ -410,6 +493,25 @@ Item {
         function onProgress(text){s.transfer=text}
         function onFrame(msg){
             if(msg.serverTime)s.clockOffset=Number(msg.serverTime)-Date.now()
+            if(msg.type==="uploadAck"){
+                const a=outbox.items.find(x=>x.id===msg.id)?.args
+                outbox.acknowledge(msg.id,msg.ok)
+                if(!a||!msg.ok)return
+                if(a.bid){
+                    const question={gid:a.target,bid:a.bid,text:a.text||"",imageFid:String(msg.fid)}
+                    if(a.replyTo)question.replyTo=String(a.replyTo)
+                    s.generate(question,a.name)
+                }else if(a.text)s.sendCaption(a)
+                return
+            }
+            if(msg.type==="membershipChanged"){
+                let sid="group_"+msg.gid
+                if(msg.removed.includes(s.currentUserId)){
+                    s.forgetSession(sid)
+                    s.notice=msg.action==="dissolveGroup"?"群聊已解散":msg.action==="leaveGroup"?"已退出群聊":"你已被移出群聊"
+                }else if(s.activeSessionId===sid)s.refreshGroup()
+                return
+            }
             if(msg.type==="profileChanged"){s.profileChanged(msg.user);return}
             if(msg.type==="groupChanged"){
                 if(s.activeSession?.chatType==="group" && s.activeSession.targetId===msg.gid)s.refreshGroup()
@@ -430,6 +532,10 @@ Item {
             if(msg.type==="botStreamEnd"){generations.complete(msg.questionMid);return}
             if(msg.type==="message"){generations.complete(msg.message.questionMid);s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
+            outbox.acknowledge(msg.id,msg.type==="ok")
+            if(msg.type==="error"&&s.reconnecting&&(msg.op==="resume"||msg.op==="list")){
+                s.reset();s.notice=msg.message;return
+            }
             s.settleLoad(msg.op,msg.id,msg.type==="error")
             if(msg.op==="searchMessages"&&cb&&msg.type==="error"){cb({error:msg.message});return}
             if(msg.op==="testConfig"&&cb){cb(msg.type==="error"?msg.message:"");return}
