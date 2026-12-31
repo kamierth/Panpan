@@ -108,6 +108,9 @@ Rectangle {
         messageInput.forceActiveFocus();
     }
 
+    function restoreRecall(text){
+        insertTextAndFocus((messageInput.text?messageInput.text+"\n":"")+text)
+    }
     function insertTextAndFocus(str) {
         messageInput.text = str;
         messageInput.cursorPosition = messageInput.text.length;

@@ -5,6 +5,7 @@ Item {
     id: s
     visible: false
     property bool authenticated: false
+    property real clockOffset:0
     property string currentUserId: ""
     property string currentUserName: ""
     property string currentUserAvatar: ""
@@ -290,6 +291,41 @@ Item {
             if(activeSessionId===sid)markVisible()
         })
     }
+    function messageRow(m){
+        let own=m.from===currentUserId
+        let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
+        let ai=Number(m.from)<0
+        let sys=!!m.recalled||Number(m.from)===0
+        return {ts:Number(m.ts),recalled:!!m.recalled,senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,quote:m.quote||null,file:m.file||null}
+    }
+    signal recalled(string mid)
+    function applyRecall(mid,text,sender){
+        if(sender===currentUserId)text="你撤回了一条消息"
+        for(let sid in inbox){
+            let list=inbox[sid]
+            let changed=false
+            let rows=list.map(r=>{
+                if(r.msgId===mid){
+                    changed=true
+                    let notice=messageRow({mid,ts:r.ts,from:r.senderId,name:"系统",text,recalled:true})
+                    if(sender===currentUserId&&r.isOwn&&!r.file)notice.editText=r.rawText
+                    return notice
+                }
+                if(r.quote?.mid===mid){
+                    changed=true
+                    return Object.assign({},r,{quote:null})
+                }
+                return r
+            })
+            if(changed){
+                inbox[sid]=rows
+                if(activeSessionId===sid)activeMessages=rows
+            }
+        }
+        for(let x of sessions)if(String(x.lastMid)===mid)x.lastPreview=text
+        sessions=sessions.slice()
+        recalled(mid)
+    }
     function receive(m,push){
         let dm=m.kind==="dm", own=m.from===currentUserId
         let target=dm?(own?m.target:m.from):m.target
@@ -317,10 +353,8 @@ Item {
         if(!x)return
         let list=inbox[sid]||[]
         if(list.some(row=>row.msgId===m.mid))return
-        let time=Qt.formatTime(new Date(Number(m.ts)),"HH:mm")
-        let ai=Number(m.from)<0
-        let sys=Number(m.from)===0
-        let row={senderId:m.from,msgId:m.mid,senderName:m.name,senderAvatar:m.name.slice(0,1),senderAvatarUrl:avatar(m.avatar),senderColor:"#528cd5",msgKind:sys?"system":(ai?"ai":"human"),targetRole:"",msgTime:time,rawText:m.text,segments:[{type:"text",content:m.text}],isOwn:own,groupedWithPrev:false,groupedWithNext:false,quote:m.quote||null,file:m.file||null}
+        let row=messageRow(m)
+        let sys=row.msgKind==="system",ai=row.msgKind==="ai"
         list=list.concat([row]).sort((a,b)=>Number(a.msgId)-Number(b.msgId)).slice(-500)
         inbox[sid]=list
         if(activeSessionId===sid)activeMessages=list
@@ -333,7 +367,7 @@ Item {
         }
         if(push&&!own&&!sys&&activeSessionId===sid)markVisible()
         sessions=push?[x].concat(sessions.filter(v=>v!==x)):sessions.slice()
-        if(ai&&push)finishQuestion(sid,String(-Number(m.from)),m.questionMid)
+        if(ai&&!sys&&push)finishQuestion(sid,String(-Number(m.from)),m.questionMid)
     }
     function sendMessage(text,id,imageFid,replyTo){
         if(!activeSession)return
@@ -396,6 +430,7 @@ Item {
         function onProblem(text){s.notice=text;s.transfer=""}
         function onProgress(text){s.transfer=text}
         function onFrame(msg){
+            if(msg.serverTime)s.clockOffset=Number(msg.serverTime)-Date.now()
             if(msg.type==="profileChanged"){s.profileChanged(msg.user);return}
             if(msg.type==="groupChanged"){
                 if(s.activeSession?.chatType==="group" && s.activeSession.targetId===msg.gid)s.refreshGroup()
@@ -410,11 +445,13 @@ Item {
                     s.loadBotMemory(msg.gid,msg.bid)
                 return
             }
+            if(msg.type==="recalled"){s.applyRecall(msg.mid,msg.text,msg.actor===msg.sender?msg.sender:"");return}
             if(msg.type==="botDelta"){s.appendDelta(msg);return}
             if(msg.type==="botStreamEnd"){s.endStream(msg.questionMid);return}
             if(msg.type==="message"){s.endStream(msg.message.questionMid);s.receive(msg.message,true);return}
             let cb=s.pending[msg.id];delete s.pending[msg.id]
             s.settleLoad(msg.op,msg.id,msg.type==="error")
+            if(msg.op==="searchMessages"&&cb&&msg.type==="error"){cb({error:msg.message});return}
             if(msg.op==="testConfig"&&cb){cb(msg.type==="error"?msg.message:"");return}
             if(msg.type==="error"){
                 if(msg.op==="markRead")for(let row of s.sessions)row.pendingRead=false

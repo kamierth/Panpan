@@ -44,6 +44,18 @@ Item {
             compare(live.activeStreams.length,0)
             verify(!live.aiThinking)
         }
+        function test_recall(){
+            const item={mid:"21",kind:"group",target:"9",from:"1",name:"小青",ts:Date.now(),text:"重新编辑测试"}
+            live.receive(item,false)
+            live.receive(Object.assign({},item,{mid:"22",text:"引用",quote:{mid:"21",text:item.text}}),false)
+            wire.frame({type:"recalled",mid:"21",actor:"1",sender:"1",text:"小青撤回了一条消息"})
+            compare(live.activeMessages[0].msgKind,"system")
+            compare(live.activeMessages[0].editText,item.text)
+            compare(live.activeMessages[1].quote,null)
+            wire.frame({type:"recalled",mid:"22",actor:"2",sender:"1",text:"群主撤回了小青的一条消息"})
+            verify(!live.activeMessages[1].editText)
+            compare(live.activeMessages[1].rawText,"群主撤回了小青的一条消息")
+        }
         function test_switch(){
             live.sendMessage("问题","")
             let ask=String(wire.seq)

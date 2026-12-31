@@ -47,6 +47,7 @@
 #include "memory.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -188,6 +189,8 @@ void sendOk(const drogon::WebSocketConnectionPtr& c, const std::string& id,
             const std::string& op, const Json::Value& data) {
     Json::Value v;
     v["type"] = "ok";
+    v["serverTime"] = static_cast<Json::Int64>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count());
     v["id"] = id;
     v["op"] = op;
     v["data"] = data;
@@ -265,6 +268,7 @@ struct Task {
 
     // BotReply 字段（AI 回调回到工作线程后使用）：
     std::function<void()> cancelStream;
+    std::uint64_t epoch=0;
     std::string botUid;   // 提问发起方 uid
     bool botOk = false;   // AI 是否成功
     std::string answer;   // 成功为回答/摘要文本，失败为中文安全提示
@@ -349,6 +353,7 @@ public:
     sqlite3* db = nullptr;
     std::thread worker;
     std::once_flag initFlag;
+    std::unordered_map<std::int64_t,std::uint64_t> recallEpoch;
     std::atomic<bool> running{false};
 
     static Gateway& get() {
@@ -501,7 +506,7 @@ private:
             op == "create" || op == "renameGroup" || op == "groupAvatar" ||
             op == "join" || op == "group" || op == "list" ||
             op == "hideSession" || op == "restoreSession" ||
-            op == "send" || op == "markRead" || op == "history" || op == "findGroup";
+            op == "send" || op == "markRead" || op == "history" || op == "searchMessages" || op == "recall" || op == "findGroup";
         const bool fileOp =
             op == "beginFile" || op == "partFile" || op == "finishFile" ||
             op == "readFile";
@@ -608,6 +613,12 @@ private:
             if (op == "history" && data.isMember("messages"))
                 relay::attachFiles(db, data["messages"]);
 
+            if(op=="recall"){
+                if(data.isMember("gid")) ++recallEpoch[parseId(data["gid"].asString())];
+                auto event=data;
+                event["type"]="recalled";
+                for(auto& c:online.collect(recipients))sendJson(c,event);
+            }
             if (op == "profile") {
                 sqlite3_stmt* q = nullptr;
                 const char* sql = "SELECT uid FROM group_members WHERE gid IN (SELECT gid FROM group_members WHERE uid=?1) "
@@ -841,10 +852,11 @@ private:
     bool startCompaction(std::int64_t gid, std::int64_t bid, std::int64_t untilMid,
                          std::vector<ai::Message> messages, const ai::Config* cfg) {
         beginCompaction(gid, bid);
-        auto cb = [this, gid, bid, untilMid](bool ok, std::string summary) {
+        auto cb = [this, gid, bid, untilMid, epoch=recallEpoch[gid]](bool ok, std::string summary) {
             // AI 后台线程：仅投递任务，不访问 sqlite3*。
             Task ct;
             ct.kind = Task::Kind::Compact;
+            ct.epoch=epoch;
             ct.gid = gid;
             ct.bid = bid;
             ct.untilMid = untilMid;
@@ -889,7 +901,7 @@ private:
     // 失败也广播，使客户端能解除 compacting:true 的占用态。
     void processCompact(const Task& t) {
         endCompaction(t.gid, t.bid);
-        if (t.botOk) {
+        if (t.botOk && t.epoch==recallEpoch[t.gid]) {
             try {
                 relay::saveSummary(db, t.gid, t.bid, t.untilMid, t.answer);
             } catch (const std::exception& e) {

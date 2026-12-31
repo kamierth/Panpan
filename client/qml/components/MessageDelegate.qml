@@ -36,6 +36,8 @@ Item {
 
     property string currentSelection: ""
 
+    property bool editableRecall:false
+    signal reedit()
     property bool streaming: false
     readonly property bool markdown: isAI && !attachment
     readonly property var parts: markdown ? Markdown.blocks(rawText, streaming) : segments
@@ -88,14 +90,20 @@ Item {
                 Rectangle { Layout.fillWidth: true; height: 1; color: Theme.borderSubtle }
             }
 
-            Text {
+            Row {
                 visible: root.msgKind === "system"
                 anchors.centerIn: parent
-                text: root.rawText
-                color: Theme.textMuted
-                font.family: Theme.fontUI
-                font.pixelSize: 11
-                textFormat: Text.PlainText
+                spacing:8
+                Text {
+                    text:root.rawText;color:Theme.textMuted
+                    font.family:Theme.fontUI;font.pixelSize:12;textFormat:Text.PlainText
+                    width:Math.min(implicitWidth,Math.max(90,root.width-112));elide:Text.ElideRight
+                }
+                Text {
+                    visible:root.editableRecall;text:"重新编辑";color:Theme.accent;font.pixelSize:12
+                    font.family:Theme.fontUI
+                    MouseArea {anchors.fill:parent;cursorShape:Qt.PointingHandCursor;onClicked:root.reedit()}
+                }
             }
         }
 

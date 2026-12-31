@@ -296,6 +296,14 @@ Json::Value rowToMessage(sqlite3* db, Stmt& st) {
   m["text"] = st.colText(6);
   m["ts"] = static_cast<Json::Int64>(st.colInt64(7));
 
+  Stmt state(db,"SELECT recalled FROM messages WHERE mid=?");
+  state.bindInt64(1,st.colInt64(0));
+  if(state.step() && state.colInt64(0)) {
+    m["recalled"]=true;
+    m["name"]=name;
+    m["avatar"]="default";
+    return m;
+  }
   // 改用当前最新头像和名字：正 sender 查 users.uid，负 sender 查 bots.bid=-sender
   // 且 gid=target；已删 AI 或已删用户查不到时保留消息里存的历史 name/avatar。
   const sqlite3_int64 sender = st.colInt64(3);
@@ -562,8 +570,8 @@ Json::Value opList(sqlite3* db, const std::string& uid) {
     pos.bindInt64(3,st.colInt64(0));
     if (pos.step() && pos.colInt64(0)<st.colInt64(1)) {
       Stmt count(db, group ?
-        "SELECT count(*) FROM messages WHERE kind='group' AND target=? AND sender<>? AND sender<>0 AND mid>?" :
-        "SELECT count(*) FROM messages WHERE kind='dm' AND sender=? AND target=? AND mid>?");
+        "SELECT count(*) FROM messages WHERE kind='group' AND target=? AND sender<>? AND sender<>0 AND recalled=0 AND mid>?" :
+        "SELECT count(*) FROM messages WHERE kind='dm' AND sender=? AND target=? AND recalled=0 AND mid>?");
       count.bindInt64(1,st.colInt64(0));
       count.bindInt64(2,me);
       count.bindInt64(3,pos.colInt64(0));
@@ -629,9 +637,9 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
   if (hasQuote) {
     quoteMid = parseId(replyTo);
     Stmt q(db, kind == "dm"
-                 ? "SELECT 1 FROM messages WHERE mid = ? AND kind = 'dm' AND "
+                 ? "SELECT 1 FROM messages WHERE mid = ? AND recalled=0 AND kind = 'dm' AND "
                    "((sender = ? AND target = ?) OR (sender = ? AND target = ?))"
-                 : "SELECT 1 FROM messages WHERE mid = ? AND kind = 'group' AND target = ?");
+                 : "SELECT 1 FROM messages WHERE mid = ? AND recalled=0 AND kind = 'group' AND target = ?");
     q.bindInt64(1, quoteMid);
     if (kind == "dm") {
       q.bindInt64(2, me);
@@ -709,6 +717,125 @@ Json::Value opSend(sqlite3* db, const std::string& uid, const Json::Value& req,
   return out;
 }
 
+Json::Value opSearch(sqlite3* db, const std::string& uid, const Json::Value& req) {
+  const auto me=parseId(uid);
+  auto field=[&](const char* key){return trim(req.get(key,"").asString());};
+  const auto kind=field("kind"), target=field("target"), query=field("query");
+  const auto date=field("date"), sender=field("sender"), category=field("category");
+  if(kind.empty()!=target.empty() || (!kind.empty() && kind!="dm" && kind!="group"))
+    throw std::invalid_argument("无效的搜索范围");
+  if(query.size()>400 || sender.size()>200 || date.size()>10)
+    throw std::invalid_argument("筛选条件过长");
+  const auto id=target.empty()?0:parseId(target);
+  if(kind=="group" && !requirePrivateAiOwner(db,id,me) && !isMember(db,id,me))
+    throw std::invalid_argument("非群成员，无法查看");
+  const auto before=field("before");
+  // Derive the peer from the authenticated user, never from a caller-supplied uid.
+  std::string sql=R"SQL(
+    WITH accessible AS (
+      SELECT m.mid,m.kind,m.sender,m.target,m.text,m.ts,
+             CASE WHEN m.kind='dm' AND m.sender=?1 THEN m.target
+                  WHEN m.kind='dm' THEN m.sender ELSE m.target END AS peer,
+             coalesce(u.name,b.display_name,m.name) AS author,
+             f.image, f.name AS filename
+      FROM messages m
+      LEFT JOIN users u ON u.uid=m.sender
+      LEFT JOIN named_bots b ON m.kind='group' AND b.bid=-m.sender AND b.gid=m.target
+      LEFT JOIN files f ON f.mid=m.mid AND f.state=1
+      WHERE m.sender<>0 AND m.recalled=0 AND (?2=0 OR m.mid<?2)
+        AND ((m.kind='dm' AND (m.sender=?1 OR m.target=?1))
+          OR (m.kind='group' AND EXISTS(
+              SELECT 1 FROM group_members gm JOIN groups g ON g.gid=gm.gid
+              WHERE gm.gid=m.target AND gm.uid=?1 AND (g.private_ai=0 OR g.owner=?1))))
+    )
+    SELECT mid,kind,sender,target,ts,author,peer,
+      CASE WHEN kind='group' THEN (SELECT name FROM groups WHERE gid=peer)
+           ELSE (SELECT name FROM users WHERE uid=peer) END,
+      CASE WHEN instr(lower(text),lower(?3))>60 THEN '…'||substr(text,instr(lower(text),lower(?3))-35,180)
+           ELSE substr(text,1,180) END
+    FROM accessible a
+    WHERE (?3='' OR instr(lower(text),lower(?3)) OR instr(lower(filename),lower(?3)))
+      AND (?4='' OR instr(lower(author),lower(?4)))
+      AND (?5='' OR date(ts/1000,'unixepoch','localtime')=?5)
+      AND (?6='' OR (kind=?6 AND peer=?7))
+      AND NOT EXISTS(SELECT 1 FROM hidden_sessions h
+        WHERE h.uid=?1 AND h.kind=a.kind AND h.target=a.peer AND h.last_mid>=a.mid
+        AND NOT EXISTS(SELECT 1 FROM messages n WHERE n.mid>h.last_mid AND n.kind=h.kind
+          AND ((n.kind='group' AND n.target=h.target) OR (n.kind='dm' AND
+            ((n.sender=?1 AND n.target=h.target) OR (n.sender=h.target AND n.target=?1))))))
+  )SQL";
+  if(category=="file")sql+=" AND image=0";
+  else if(category=="image")sql+=" AND image=1";
+  else if(category=="text")sql+=" AND image IS NULL";
+  else if(category=="link")sql+=" AND (instr(lower(text),'https://') OR instr(lower(text),'http://'))";
+  else if(!category.empty())throw std::invalid_argument("无效的消息类型");
+  sql+=" ORDER BY mid DESC LIMIT 31";
+  Stmt st(db,sql.c_str());
+  st.bindInt64(1,me);st.bindInt64(2,before.empty()?0:parseId(before));
+  st.bindText(3,query);st.bindText(4,sender);st.bindText(5,date);
+  st.bindText(6,kind);st.bindInt64(7,id);
+  Json::Value out;
+  auto& rows=out["messages"]=Json::Value(Json::arrayValue);
+  out["more"]=false;
+  while(st.step()){
+    if(rows.size()==30){out["more"]=true;break;}
+    Json::Value m;
+    m["mid"]=std::to_string(st.colInt64(0));m["kind"]=st.colText(1);
+    m["from"]=std::to_string(st.colInt64(2));m["target"]=std::to_string(st.colInt64(3));
+    m["ts"]=static_cast<Json::Int64>(st.colInt64(4));m["name"]=st.colText(5);
+    m["sessionTarget"]=std::to_string(st.colInt64(6));m["title"]=st.colText(7);
+    m["text"]=st.colText(8);
+    rows.append(std::move(m));
+  }
+  return out;
+}
+
+Json::Value opRecall(sqlite3* db,const std::string& uid,const Json::Value& req,
+                     std::vector<std::string>& recipients) {
+  const auto me=parseId(uid), mid=parseId(req.get("mid","").asString());
+  Tx tx(db);
+  Stmt q(db,"SELECT kind,target,sender,name,ts FROM messages WHERE mid=? AND recalled=0 AND sender<>0");
+  q.bindInt64(1,mid);
+  if(!q.step()) throw std::invalid_argument("消息不存在或已撤回");
+  const auto target=q.colInt64(1), sender=q.colInt64(2);
+  const bool group=q.colText(0)=="group", own=me==sender;
+  if(group){
+    bool priv=requirePrivateAiOwner(db,target,me);
+    Stmt owner(db,"SELECT owner FROM groups WHERE gid=?");
+    owner.bindInt64(1,target);
+    if(!owner.step() || !isMember(db,target,me) || (!own && (priv || owner.colInt64(0)!=me)))
+      throw std::invalid_argument("无权撤回该消息");
+    Stmt members(db,"SELECT uid FROM group_members WHERE gid=?");
+    members.bindInt64(1,target);
+    while(members.step()) recipients.push_back(std::to_string(members.colInt64(0)));
+  }else{
+    if(!own) throw std::invalid_argument("只能撤回自己的消息");
+    recipients={uid,std::to_string(target)};
+  }
+  if(own && nowMs()-q.colInt64(4)>120000)
+    throw std::invalid_argument("超过两分钟，无法撤回");
+  const std::string notice=own?q.colText(3)+" 撤回了一条消息":"群主撤回了 "+q.colText(3)+" 的一条消息";
+  Stmt update(db,"UPDATE messages SET recalled=1,text=? WHERE mid=?");
+  update.bindText(1,notice);update.bindInt64(2,mid);update.exec();
+  for(const char* sql:{"DELETE FROM message_quotes WHERE mid=?1 OR quote_mid=?1",
+                       "DELETE FROM file_parts WHERE fid IN (SELECT fid FROM files WHERE mid=?1)",
+                       "DELETE FROM files WHERE mid=?1"}){
+    Stmt del(db,sql);del.bindInt64(1,mid);del.exec();
+  }
+  if(group){
+    Stmt clear(db,"UPDATE bot_memory SET summary='',summarized_until_mid=clear_after_mid "
+                  "WHERE gid=? AND summarized_until_mid>=? AND clear_after_mid<?");
+    clear.bindInt64(1,target);clear.bindInt64(2,mid);clear.bindInt64(3,mid);clear.exec();
+  }
+  tx.commit();
+  Json::Value out;
+  out["mid"]=std::to_string(mid);out["text"]=notice;
+  out["sender"]=std::to_string(sender);
+  out["actor"]=uid;
+  if(group)out["gid"]=std::to_string(target);
+  return out;
+}
+
 Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& req) {
   const std::string kind = req.get("kind", "").asString();
   const std::string targetStr = req.get("target", "").asString();
@@ -736,6 +863,27 @@ Json::Value opHistory(sqlite3* db, const std::string& uid, const Json::Value& re
     if (!privateAi && !isMember(db, target, me))
       throw std::invalid_argument("非群成员，无法查看");
     sql += "kind = 'group' AND target = ?";
+  }
+  if(req.isMember("around")){
+    const auto center=parseId(req["around"].asString());
+    Json::Value rows(Json::arrayValue);
+    for(bool newer:{false,true}){
+      const auto query=sql+(newer?" AND mid>? ORDER BY mid LIMIT 24":" AND mid<=? ORDER BY mid DESC LIMIT 25");
+      Stmt s(db,query.c_str());
+      int i=1;
+      if(kind=="dm"){s.bindInt64(i++,me);s.bindInt64(i++,target);s.bindInt64(i++,target);s.bindInt64(i++,me);}
+      else s.bindInt64(i++,target);
+      s.bindInt64(i,center);
+      std::vector<Json::Value> part;
+      while(s.step())part.push_back(rowToMessage(db,s));
+      if(!newer){
+        if(part.empty() || part.front()["mid"]!=std::to_string(center))
+          throw std::invalid_argument("未找到该消息");
+        std::reverse(part.begin(),part.end());
+      }
+      for(auto& m:part)rows.append(std::move(m));
+    }
+    Json::Value result;result["messages"]=std::move(rows);return result;
   }
   if (hasBefore) sql += " AND mid < ?";
   sql += " ORDER BY mid DESC LIMIT ?";
@@ -819,6 +967,10 @@ void initChat(sqlite3* db) {
     }
   }
 
+  {
+    Stmt col(db,"SELECT 1 FROM pragma_table_info('messages') WHERE name='recalled'");
+    if (!col.step()) Stmt(db,"ALTER TABLE messages ADD COLUMN recalled INTEGER NOT NULL DEFAULT 0").exec();
+  }
   // 旧库迁移：groups 表若尚无 private_ai / avatar 列则补齐，兼容既有数据。
   bool hasPrivateAi = false;
   bool hasAvatar = false;
@@ -909,6 +1061,8 @@ Json::Value chat(sqlite3* db, const std::string& uid,
   if (op == "markRead") return opMarkRead(db, uid, req);
   if (op == "list") return opList(db, uid);
   if (op == "send") return opSend(db, uid, req, recipients);
+  if (op == "recall") return opRecall(db,uid,req,recipients);
+  if (op == "searchMessages") return opSearch(db,uid,req);
   if (op == "history") return opHistory(db, uid, req);
   throw std::invalid_argument("未知操作");
 }

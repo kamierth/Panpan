@@ -281,7 +281,7 @@ std::vector<ai::Message> assembleContext(sqlite3* db, sqlite3_int64 gid,
   {
     Stmt st(db,
             "SELECT sender, name, text FROM messages "
-            "WHERE kind='group' AND target=? AND sender<>0 AND mid>? AND mid<? ORDER BY mid DESC");
+            "WHERE kind='group' AND target=? AND sender<>0 AND recalled=0 AND mid>? AND mid<? ORDER BY mid DESC");
     st.bindInt64(1, gid);
     st.bindInt64(2, cutoff);
     st.bindInt64(3, questionMid);
@@ -326,7 +326,7 @@ Stats uncompressedStats(sqlite3* db, sqlite3_int64 gid, sqlite3_int64 bid) {
   const sqlite3_int64 cutoff = std::max(summarizedUntil, clearAfter);
 
   Stats s;
-  Stmt st(db, "SELECT text FROM messages WHERE kind='group' AND target=? AND sender<>0 AND mid>?");
+  Stmt st(db, "SELECT text FROM messages WHERE kind='group' AND target=? AND sender<>0 AND recalled=0 AND mid>?");
   st.bindInt64(1, gid);
   st.bindInt64(2, cutoff);
   while (st.step()) {
@@ -454,7 +454,7 @@ CompactionJob prepareCompaction(sqlite3* db, sqlite3_int64 gid,
   std::vector<Row> rows;
   {
     Stmt st(db, "SELECT mid, sender, name, text FROM messages "
-                "WHERE kind='group' AND target=? AND sender<>0 AND mid>? ORDER BY mid ASC");
+                "WHERE kind='group' AND target=? AND sender<>0 AND recalled=0 AND mid>? ORDER BY mid ASC");
     st.bindInt64(1, gid);
     st.bindInt64(2, cutoff);
     while (st.step()) {

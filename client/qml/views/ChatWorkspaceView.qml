@@ -98,6 +98,39 @@ Rectangle {
     property string warning: ""
     property string selectedText: ""
     property string selectedAuthor: ""
+    property bool recallAllowed:false
+    property var historyRows:null
+    property string highlighted:""
+    property int navigation:0
+    function backToLatest(){
+        navigation++
+        historyRows=null
+        highlighted=""
+        Qt.callLater(timeline.jumpToEnd)
+    }
+    function locate(hit){
+        const sid=hit.kind+"_"+hit.sessionTarget
+        if(!store.sessions.some(x=>x.sessionId===sid))return
+        if(store.activeSessionId!==sid)store.selectSession(sid)
+        search.clear()
+        if(records.narrow)records.visible=false
+        const token=++navigation
+        store.req("history",{kind:hit.kind,target:hit.sessionTarget,around:hit.mid},d=>{
+            if(token!==navigation||sid!==store.activeSessionId)return
+            historyRows=d.messages.map(m=>store.messageRow(m))
+            highlighted=hit.mid
+            highlightTimer.restart()
+            Qt.callLater(()=>{
+                if(token!==navigation)return
+                timeline.forceLayout()
+                let i=historyRows.findIndex(r=>r.msgId===hit.mid)
+                if(i>=0)timeline.positionViewAtIndex(i,ListView.Center)
+                timeline.forceLayout()
+                if(i>=0&&timeline.itemAtIndex(i)?.height>timeline.height)timeline.positionViewAtIndex(i,ListView.Beginning)
+            })
+        })
+    }
+    Timer {id:highlightTimer;interval:2000;onTriggered:root.highlighted=""}
     property string selectedMid:""
     property var selectedAttachment: null
     property var pendingImageAsk: null
@@ -200,6 +233,7 @@ Rectangle {
     }
     RowLayout {
         anchors.fill:parent; spacing:0
+        anchors.rightMargin:records.visible&&!records.narrow?records.width:0
         Rectangle {
             Layout.fillHeight:true; Layout.preferredWidth: root.width<830 ? 222 : 286
             color:Theme.sidebarSurface
@@ -208,7 +242,11 @@ Rectangle {
                 RowLayout {
                     Layout.fillWidth:true; Layout.margins:12;spacing:7
                     Tool {glyph:"menu";hint:"我的";onClicked:root.editProfile()}
-                    Field {id:search;placeholderText:"搜索会话、个人号或群号";implicitHeight:34;onAccepted:if(root.numberQuery) root.lookupNumber(false)}
+                    Field {id:search;placeholderText:"搜索会话、消息或号码";implicitHeight:34
+                        onAccepted:{
+                            if(root.numberQuery)root.lookupNumber(false)
+                            else if(text.trim()&&!demoMode)records.openSearch(true,text.trim())
+                        }}
                     Tool {
                         id:newChat;glyph:"plus";hint:"创建群聊或 AI 私聊"
                         onClicked:creationMenu.visible?creationMenu.close():creationMenu.open()
@@ -231,6 +269,12 @@ Rectangle {
                             }
                         }
                     }
+                }
+                CreateOption {
+                    visible:!demoMode&&search.text.trim().length>0
+                    Layout.fillWidth:true;Layout.leftMargin:10;Layout.rightMargin:10
+                    glyph:"search";text:"搜索全部聊天记录"
+                    onClicked:records.openSearch(true,search.text.trim())
                 }
                 ColumnLayout {
                     visible:root.numberQuery
@@ -373,6 +417,7 @@ Rectangle {
                         Rectangle {implicitWidth:7;implicitHeight:7;radius:4;color:store.peerOnline===true?"#25B86C":Theme.textMuted}
                         LabelText {text:store.peerOnline===true?"在线":store.peerOnline===false?"离线":"查询中";color:Theme.textSecondary;font.pixelSize:12}
                     }
+                    Tool {visible:!!current&&!demoMode;glyph:"search";hint:"搜索聊天记录";onClicked:records.openSearch(false,"")}
                     Tool {visible:root.privateAI && !demoMode && root.botList.length>0;glyph:"refresh";hint:"开启新话题（清空 AI 记忆）";onClicked:newTopicConfirm.open()}
                     Tool {visible:!!current;glyph:root.group&&!root.privateAI?"users":"info";hint:"会话详情";onClicked:root.details()}
                 }
@@ -387,6 +432,7 @@ Rectangle {
                 flickDeceleration:3200
                 property real wheelTargetY:0
                 function jumpToEnd(){
+                    if(root.historyRows)return
                     wheelAnim.stop()
                     positionViewAtEnd()
                     forceLayout()
@@ -418,8 +464,8 @@ Rectangle {
                         event.accepted=true
                     }
                 }
-                property var rows:store.activeMessages
-                readonly property var streams:demoMode?[]:(store.activeStreams||[])
+                property var rows:root.historyRows||store.activeMessages
+                readonly property var streams:demoMode||root.historyRows?[]:(store.activeStreams||[])
                 footer:Column {
                     width:timeline.width
                     property real previous:0
@@ -462,6 +508,7 @@ Rectangle {
                     shownSession=session
                     model=rows
                     forceLayout()
+                    if(root.historyRows)return
                     if(follow){jumpToEnd();Qt.callLater(timeline.jumpToEnd);return}
                     let i=mid?rows.findIndex(m=>m.msgId===mid):-1
                     if(i>=0){
@@ -479,8 +526,15 @@ Rectangle {
                     required property var modelData
                     required property int index
                     width:ListView.view.width;height:bubble.height
+                    Rectangle {
+                        anchors.fill:parent;color:Theme.accentSoftBg
+                        opacity:root.highlighted===line.modelData.msgId?1:0
+                        Behavior on opacity {NumberAnimation {duration:180}}
+                    }
                     MessageDelegate {
                         id:bubble;width:parent.width;index:line.index
+                        editableRecall:!!modelData.editText
+                        onReedit:composer.restoreRecall(modelData.editText)
                         quote:modelData.quote||null;attachment:modelData.file||null
                         onRetrieve:show=>{if(show)wire.preview(attachment);else{saveFile.attachment=attachment;saveFile.open()}}
                         msgId:modelData.msgId;msgKind:modelData.msgKind;senderName:modelData.senderName
@@ -490,6 +544,8 @@ Rectangle {
                         groupedWithPrev:modelData.groupedWithPrev;groupedWithNext:modelData.groupedWithNext
                         onCopyRequested:txt=>backend.copyToClipboard(txt)
                         onContextMenuRequested:(x,y,raw,selection,author)=>{
+                            root.recallAllowed=!demoMode && modelData.msgKind!=="system" &&
+                                (modelData.isOwn ? Date.now()+store.clockOffset-modelData.ts<120000 : root.owner&&!root.privateAI)
                             root.selectedMid=modelData.msgId;root.selectedText=selection||raw;root.selectedAuthor=author;root.selectedAttachment=modelData.file||null;actions.showAt(Overlay.overlay,x,y)
                         }
                     }
@@ -501,6 +557,11 @@ Rectangle {
                 Layout.alignment:Qt.AlignHCenter;flat:true;palette.buttonText:Theme.accent
                 text:"会话加载不完整，点击重试"
                 onClicked:store.selectSession(store.activeSessionId)
+            }
+            Action {
+                visible:!!root.historyRows;secondary:true;text:"返回最新消息 ↓"
+                Layout.alignment:Qt.AlignHCenter;Layout.fillWidth:false;Layout.preferredWidth:148
+                onClicked:root.backToLatest()
             }
             LabelText {visible:store.aiThinking&&!timeline.streams.length;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
@@ -514,6 +575,7 @@ Rectangle {
                 sessionKey:store.currentUserId+"/"+store.activeSessionId
                 onManageRolesRequested:root.details()
                 onSendMessageRequested:(txt,role,imgAtt)=>{
+                    if(root.historyRows)root.backToLatest()
                     if(imgAtt){
                         if(!composer.targetSupportsVision){
                             root.warning="当前 AI 模型不支持多模态识图，请切换到支持视觉的模型（如 Gemini、豆包或 GPT）"
@@ -531,6 +593,112 @@ Rectangle {
                         store.sendMessage(txt,role,"",composer.reply?.mid)
                         Qt.callLater(timeline.jumpToEnd)
                     }
+                }
+            }
+        }
+    }
+    Shortcut {
+        sequence:"Ctrl+F";enabled:!!current&&!demoMode&&root.visible&&!root.panel
+        onActivated:records.openSearch(false,"")
+    }
+    Rectangle {
+        id:records;objectName:"historyPanel"
+        visible:false
+        readonly property bool narrow:root.width<1060
+        anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom
+        width:narrow?Math.min(350,root.width-(root.width<830?222:286)):320
+        color:Theme.sidebarSurface
+        property bool globalMode:false
+        property bool filtered:false
+        property var hits:[]
+        property string status:""
+        property bool more:false
+        property int serial:0
+        function openSearch(all,query){
+            globalMode=all;filtered=false
+            senderField.clear();dateField.clear();category.currentIndex=0
+            keyword.text=query
+            visible=true;keyword.forceActiveFocus()
+            run(false)
+        }
+        onVisibleChanged:if(!visible){serial++;delay.stop();hits=[];status="";more=false}
+        function changed(){
+            serial++;more=false
+            if(visible)delay.restart()
+        }
+        function run(append){
+            delay.stop()
+            if(!visible)return
+            let args={query:keyword.text.trim(),sender:senderField.text.trim(),date:dateField.text.trim(),
+                      category:["","text","image","file","link"][category.currentIndex]}
+            if(!globalMode){
+                if(!current)return
+                args.kind=current.chatType==="group"?"group":"dm"
+                args.target=current.targetId
+            }
+            if(append&&hits.length)args.before=hits[hits.length-1].mid
+            else hits=[]
+            let token=++serial
+            more=false
+            if(!args.query&&!args.sender&&!args.date&&!args.category){status="输入关键词或选择筛选条件";return}
+            if(args.date&&!/^\d{4}-\d{2}-\d{2}$/.test(args.date)){status="日期格式为 YYYY-MM-DD";return}
+            status="正在查找…"
+            const y=results.contentY-results.originY
+            if(!store.req("searchMessages",args,d=>{
+                if(token!==serial)return
+                if(d.error){status=d.error;return}
+                hits=append?hits.concat(d.messages):d.messages
+                more=!!d.more
+                status=hits.length?"":"未找到相关消息"
+                results.forceLayout()
+                if(append)results.contentY=results.originY+y
+                else results.positionViewAtBeginning()
+            }))status="服务未连接"
+        }
+        Timer {id:delay;interval:260;onTriggered:records.run(false)}
+        Rectangle {width:1;height:parent.height;color:Theme.borderSubtle}
+        ColumnLayout {
+            anchors.fill:parent;anchors.margins:14;spacing:9
+            RowLayout {
+                LabelText {Layout.fillWidth:true;text:records.globalMode?"全部聊天记录":"聊天记录";font.weight:Font.DemiBold;font.pixelSize:16}
+                Action {text:records.filtered?"收起":"筛选";secondary:true;Layout.fillWidth:false;Layout.preferredWidth:54;onClicked:records.filtered=!records.filtered}
+                Tool {glyph:"close";hint:"关闭搜索";onClicked:records.visible=false}
+            }
+            Field {
+                id:keyword;objectName:"recordKeyword";placeholderText:records.globalMode?"搜索全部会话":"搜索当前会话"
+                maximumLength:80;onTextEdited:records.changed();onAccepted:records.run(false)
+                Keys.onEscapePressed:records.visible=false
+            }
+            ColumnLayout {
+                visible:records.filtered;Layout.fillWidth:true;spacing:8
+                Field {id:senderField;placeholderText:"发送人昵称";maximumLength:40;onTextEdited:records.changed()}
+                Field {id:dateField;placeholderText:"日期  YYYY-MM-DD";maximumLength:10;onTextEdited:records.changed()}
+                Choice {id:category;Layout.fillWidth:true;model:["全部类型","文字","图片","文件","链接"];onActivated:records.run(false)}
+            }
+            LabelText {visible:!!records.status;text:records.status;Layout.fillWidth:true;color:Theme.textSecondary;font.pixelSize:12}
+            ListView {
+                id:results;objectName:"recordResults";Layout.fillWidth:true;Layout.fillHeight:true
+                model:records.hits;clip:true;boundsBehavior:Flickable.StopAtBounds
+                ScrollBar.vertical:ScrollBar{}
+                footer:Action {
+                    width:results.width;height:records.more?36:0;visible:records.more
+                    text:"查看更多";secondary:true;onClicked:records.run(true)
+                }
+                delegate:ItemDelegate {
+                    id:hit;required property var modelData
+                    width:results.width;padding:10;hoverEnabled:true
+                    background:Rectangle {radius:8;color:hit.hovered?Theme.hoverSurface:"transparent"}
+                    contentItem:ColumnLayout {
+                        spacing:4
+                        LabelText {visible:records.globalMode;Layout.fillWidth:true;text:hit.modelData.title||"";font.weight:Font.DemiBold}
+                        RowLayout {
+                            LabelText {Layout.fillWidth:true;text:hit.modelData.name;color:Theme.accent;font.pixelSize:12}
+                            LabelText {text:Qt.formatDateTime(new Date(Number(hit.modelData.ts)),"yy-MM-dd HH:mm");color:Theme.textSecondary;font.pixelSize:11}
+                        }
+                        LabelText {Layout.fillWidth:true;text:hit.modelData.text;wrapMode:Text.Wrap;maximumLineCount:3;font.pixelSize:13}
+                        Rectangle {Layout.fillWidth:true;height:1;color:Theme.borderSubtle}
+                    }
+                    onClicked:root.locate(modelData)
                 }
             }
         }
@@ -606,6 +774,8 @@ Rectangle {
     }
     MessageMenu {
         id:actions
+        canRecall:root.recallAllowed
+        onRecallChosen:store.req("recall",{mid:root.selectedMid})
         picture:!!root.selectedAttachment?.image
         onViewChosen:wire.preview(root.selectedAttachment)
         onSaveChosen:{saveFile.attachment=root.selectedAttachment;saveFile.open()}
@@ -693,7 +863,22 @@ Rectangle {
         function onUpdatedProfile(u){if(root.person?.userId===u.userId)root.person=u}
         function onContact(person){root.openPerson(person,"")}
         function onEntered(){root.panel="";search.clear()}
-        function onActiveSessionIdChanged(){root.pendingImageAsk=null;actions.close();composer.reply=null}
+        function onRecalled(mid){
+            if(records.visible)records.run(false)
+            if(composer.reply?.mid===mid)composer.reply=null
+            if(root.selectedMid===mid)actions.close()
+            if(root.historyRows){
+                root.historyRows=root.historyRows.map(r=>{
+                    if(r.msgId===mid)return store.activeMessages.find(v=>v.msgId===mid)||
+                        store.messageRow({mid,ts:r.ts,from:"0",name:"系统",text:"该消息已撤回",recalled:true})
+                    return r.quote?.mid===mid?Object.assign({},r,{quote:null}):r
+                })
+            }
+        }
+        function onActiveSessionIdChanged(){
+            root.navigation++;root.historyRows=null;root.highlighted=""
+            if(!records.globalMode||!store.activeSessionId)records.visible=false
+            root.pendingImageAsk=null;actions.close();composer.reply=null}
         function onBotsChanged(){
             if(root.person?.isBot && root.panel==="person"){
                 let updated=store.bots.find(b=>b.id===root.person.id)

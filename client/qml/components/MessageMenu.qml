@@ -9,7 +9,7 @@ Popup {
     id: root
     parent: Overlay.overlay
     width: 152
-    height: (picture ? 104 : 72) + ((canAsk || canAskImage) ? 41 : 0) + ((canAsk && canAskImage) ? 32 : 0)
+    height: (canRecall?32:0)+(picture ? 104 : 72) + ((canAsk || canAskImage) ? 41 : 0) + ((canAsk && canAskImage) ? 32 : 0)
     margins: 7
     padding: 5
     modal: false
@@ -20,6 +20,8 @@ Popup {
     property bool canAsk: false
     property bool canAskImage: false
 
+    property bool canRecall:false
+    signal recallChosen()
     property bool picture:false
     signal viewChosen()
     signal saveChosen()
@@ -64,6 +66,11 @@ Popup {
             icon: "copy"
             label: "复制"
             onTriggered: { root.copyChosen(); root.close(); }
+        }
+        MenuRow {
+            visible:root.canRecall
+            icon:"undo";label:"撤回"
+            onTriggered:{root.close();root.recallChosen()}
         }
         MenuRow {
             icon: "reply"
