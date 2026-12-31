@@ -604,6 +604,11 @@ Rectangle {
     Rectangle {
         id:records;objectName:"historyPanel"
         visible:false
+        // Catch wheel events left unhandled by the results, including at either edge.
+        MouseArea {
+            anchors.fill:parent
+            onWheel:event=>{event.accepted=true}
+        }
         readonly property bool narrow:root.width<1060
         anchors.right:parent.right;anchors.top:parent.top;anchors.bottom:parent.bottom
         width:narrow?Math.min(350,root.width-(root.width<830?222:286)):320
@@ -615,6 +620,8 @@ Rectangle {
         property bool more:false
         property int serial:0
         function openSearch(all,query){
+            wheelAnim.stop()
+            timeline.cancelFlick()
             globalMode=all;filtered=false
             senderField.clear();dateField.clear();category.currentIndex=0
             keyword.text=query
