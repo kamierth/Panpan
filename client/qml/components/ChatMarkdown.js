@@ -1,7 +1,7 @@
 .pragma library
 
 // Preserve fenced source verbatim for the copy button. Qt handles inline Markdown.
-function blocks(raw) {
+function blocks(raw, streaming) {
     const parts = []
     let lines = [], fence = "", lang = ""
     function flush() {
@@ -32,8 +32,39 @@ function blocks(raw) {
             fence = ""
         } else lines.push(line)
     }
+    // The last line can end in the middle of a delimiter. Never modify the
+    // stored response; only stabilize the pending line for the live preview.
+    if (streaming && lines.length) {
+        const last = lines.length-1
+        const tail = lines[last]
+        if (fence) {
+            if (tail.trim() && fence.startsWith(tail.trim())) lines.pop()
+        } else if (/^ {0,3}(`{1,2}|~{1,2}|#{1,6}|\*{1,2})$/.test(tail)) {
+            lines.pop()
+        } else {
+            lines[last] = previewInline(tail)
+        }
+    }
     flush()
     return parts
+}
+
+// Close unfinished inline spans for display only. Skip escaped markers
+// and ignore bold syntax inside code.
+function previewInline(text) {
+    let code = "", bold = false
+    for (const token of (text.match(/\\.|`+|\*\*/g) || [])) {
+        if (token[0] === "`") {
+            if (!code) code = token
+            else if (code === token) code = ""
+        } else if (!code && token === "**") bold = !bold
+    }
+    if (code) text = text.endsWith(code) ? text.slice(0,-code.length) : text + code
+    if (bold) {
+        if (text.endsWith("**")) return text.slice(0,-2)
+        text = text.replace(/\*?\s*$/, "**")
+    }
+    return text
 }
 
 // Do not let model output load HTML or remote images. Keep inline code literal.

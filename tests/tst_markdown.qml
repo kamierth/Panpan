@@ -27,6 +27,23 @@ Item {
     TestCase {
         name: "Markdown"
         when: windowShown
+        function test_streaming() {
+            message.msgKind="ai"
+            message.streaming=true
+            message.rawText="## 标题\n\n**重点"
+            verify(message.markdown)
+            compare(message.parts[1].content,"**重点**")
+            message.rawText+="**\n\n```cpp\nint a = 1;\n``"
+            tryVerify(()=>message.height>100)
+            compare(message.parts[2].type,"code")
+            compare(message.parts[2].content,"int a = 1;")
+            message.rawText+="`\n\n使用 `a"
+            compare(message.parts[3].content,"使用 `a`")
+            message.rawText+="`"
+            const preview=JSON.stringify(message.parts)
+            message.streaming=false
+            compare(JSON.stringify(message.parts),preview)
+        }
         function test_fences() {
             let parts = Markdown.blocks("开头\r\n````cpp\r\n  a < b\r\n```\r\n````\r\n结尾")
             compare(parts.length,3)

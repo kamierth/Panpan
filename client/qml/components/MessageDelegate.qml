@@ -37,8 +37,8 @@ Item {
     property string currentSelection: ""
 
     property bool streaming: false
-    readonly property bool markdown: isAI && !attachment && !streaming
-    readonly property var parts: markdown ? Markdown.blocks(rawText) : segments
+    readonly property bool markdown: isAI && !attachment
+    readonly property var parts: markdown ? Markdown.blocks(rawText, streaming) : segments
     readonly property bool hasCodeSegment: parts?.some(part=>part.type==="code") || false
     readonly property int maxBubbleWidth: Math.max(100,Math.min(root.width-84,
         isAI || hasCodeSegment ? Math.min(640,root.width*0.82) : Math.min(520,root.width*0.68)))
@@ -228,11 +228,14 @@ Item {
                             onSelectedTextChanged: root.currentSelection = selectedText
                         }
                         Repeater {
-                            model: root.markdown || root.hasCodeSegment ? root.parts : []
+                            // Keep previous paragraphs and code editors alive between deltas.
+                            model: root.markdown || root.hasCodeSegment ? root.parts.length : 0
                             delegate: Loader {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                property var segData: modelData
+                                required property int index
+                                readonly property var segData: root.parts[index] || {}
+                                readonly property string bodyText: segData.content || ""
                                 sourceComponent: segData.type === "code" ? codeComp : textComp
                             }
                         }
@@ -249,13 +252,14 @@ Item {
             readOnly: true
             readonly property bool formatted: segData?.type === "markdown"
             textFormat: formatted ? TextEdit.MarkdownText : TextEdit.PlainText
-            text: formatted ? Markdown.safeText(segData.content) : (segData?.content || "")
+            text: formatted ? Markdown.safeText(bodyText) : bodyText
             readonly property color linkTint: Theme.accent
             function updateLinks() {
                 if (formatted && typeof markdownStyle !== "undefined")
                     markdownStyle.tintLinks(textDocument,linkTint)
             }
             Component.onCompleted: updateLinks()
+            onTextChanged: if (root.streaming) Qt.callLater(updateLinks)
             onLinkTintChanged: Qt.callLater(updateLinks)
             onLinkActivated: link=>{if (/^https?:\/\//i.test(link)) Qt.openUrlExternally(link)}
             wrapMode: TextEdit.Wrap
@@ -275,7 +279,7 @@ Item {
         CodeBlockItem {
             width: parent ? parent.width : 240
             language: segData ? segData.lang : "Code"
-            codeText: segData ? segData.content : ""
+            codeText: bodyText
             onSelectionChanged: value=>root.currentSelection=value
             onCopyCode: function(code) { root.copyRequested(code); }
         }
