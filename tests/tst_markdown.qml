@@ -69,5 +69,15 @@ Item {
             verify(!message.markdown)
             verify(!message.hasCodeSegment)
         }
+        function test_math() {
+            const sample = "若给整个区间加 `v`，则：\n\\[\nsum[p] \\mathrel{+}= v \\times len\n\\]\n同时 \\(lazy[p] \\le 2^n\\) 且 $\\frac{a+b}{2} \\ge \\sqrt{x}$，价格 $100 不变。"
+            const rendered = Markdown.safeText(sample)
+            verify(rendered.includes("> `sum[p] += v × len`"))
+            verify(!rendered.includes("\\mathrel"))
+            verify(!rendered.includes("\\times"))
+            verify(rendered.includes("`lazy[p] ≤ 2ⁿ`"))
+            verify(rendered.includes("`(a+b) / 2 ≥ √x`"))
+            verify(rendered.includes("$100"))
+        }
     }
 }
