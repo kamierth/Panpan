@@ -52,9 +52,12 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
 // 多轮对话接口：直接提交消息序列，用于携带完整上下文（历史 + 摘要）。
 // 语义与 submit / submitConfigured 一致：非阻塞，失败返回 false 不回调，
 // 成功后台恰好回调一次 done(ok, answer)。
+using Delta = std::function<void(const std::string&)>;
 bool submitMessages(std::vector<Message> messages,
-                    std::function<void(bool, std::string)> done);
+                    std::function<void(bool, std::string)> done,
+                    Delta delta = {});
 bool submitConfiguredMessages(Config config, std::vector<Message> messages,
-                              std::function<void(bool, std::string)> done);
+                              std::function<void(bool, std::string)> done,
+                              Delta delta = {});
 
 } // namespace ai

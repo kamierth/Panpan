@@ -419,6 +419,34 @@ Rectangle {
                     }
                 }
                 property var rows:store.activeMessages
+                readonly property var streams:demoMode?[]:(store.activeStreams||[])
+                footer:Column {
+                    width:timeline.width
+                    property real previous:0
+                    onHeightChanged:{
+                        let growth=height-previous
+                        previous=height
+                        if(growth>0 && !timeline.dragging && !wheelAnim.running &&
+                           (timeline.atYEnd || timeline.contentY+timeline.height >= y+height-growth+timeline.bottomMargin-3))
+                            Qt.callLater(timeline.jumpToEnd)
+                    }
+                    Repeater {
+                        model:timeline.streams.length
+                        delegate:MessageDelegate {
+                            readonly property var draft:timeline.streams[index]
+                            readonly property var bot:store.bots.find(b=>b.id===draft?.bid)
+                            width:timeline.width
+                            streaming:true
+                            msgId:"stream_"+(draft?.mid||"")
+                            senderName:bot?.name||"AI"
+                            senderAvatar:"AI";photo:bot?.avatarUrl||""
+                            senderColor:"#458BD0";msgKind:"ai";targetRole:"";msgTime:""
+                            rawText:draft?.text||""
+                            segments:[];isOwn:false;groupedWithPrev:false;groupedWithNext:false
+                            onCopyRequested:txt=>backend.copyToClipboard(txt)
+                        }
+                    }
+                }
                 property string shownSession:""
                 property string session:store.activeSessionId
                 onRowsChanged:Qt.callLater(syncRows)
@@ -474,7 +502,7 @@ Rectangle {
                 text:"会话加载不完整，点击重试"
                 onClicked:store.selectSession(store.activeSessionId)
             }
-            LabelText {visible:store.aiThinking;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
+            LabelText {visible:store.aiThinking&&!timeline.streams.length;Layout.leftMargin:22;text:store.aiThinkingRole+" 正在回复…";color:Theme.accent}
             ComposerBar {
                 id:composer
                 allowImages:true;allowFiles:!root.privateAI

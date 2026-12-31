@@ -257,10 +257,10 @@ void applyEffort(Json::Value& root, const Config& cfg) {
   }
 }
 
-std::string buildBody(const Config& cfg, const std::vector<Message>& msgs) {
+std::string buildBody(const Config& cfg, const std::vector<Message>& msgs, bool stream) {
   Json::Value root(Json::objectValue);
   root["model"] = cfg.model;
-  root["stream"] = false;
+  root["stream"] = stream;
 
   Json::Value messages(Json::arrayValue);
   for (const Message& m : msgs) {
@@ -349,7 +349,7 @@ std::pair<bool, std::string> parseResponse(const std::string& body, bool hasImag
 
 // 执行一次真实请求。返回 (是否成功, 回答或中文安全提示)。
 std::pair<bool, std::string> callProvider(const Config& cfg,
-                                          const std::vector<Message>& msgs) {
+                                          const std::vector<Message>& msgs, const Delta& delta) {
   std::string customUrl, pinned;
   const char* endpoint = endpointFor(cfg.provider);
   if (cfg.provider=="custom") {
@@ -372,7 +372,7 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
     if (!m.imageDataUrls.empty()) { hasImages = true; break; }
   }
 
-  std::string body = buildBody(resolved, msgs);
+  std::string body = buildBody(resolved, msgs, bool(delta));
   std::string header = "Authorization: Bearer ";
   header += resolved.key;
 
@@ -466,6 +466,7 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
   argStore.reserve(18);
   argStore.push_back("curl");
   argStore.push_back("-q");
+  if (delta) argStore.push_back("--no-buffer");
   // 去掉 -f：让 curl 输出 HTTP 错误 JSON 体，便于 识别错误类型；
   // 错误正文只会被解析成友好中文提示，绝不回传原始内容。
   argStore.push_back("-sS");
@@ -508,6 +509,46 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
   // 读取响应，限制大小。
   std::string response;
   bool overLimit = false;
+  // Only parse complete SSE lines. Transport reads can split JSON and UTF-8.
+  std::size_t start = 0, scan = 0;
+  std::string answer, error;
+  bool sse = false, finished = false, limited = false;
+  auto consume = [&](std::string line) {
+    if (!line.starts_with("data:") || !error.empty()) return;
+    sse = true;
+    line.erase(0,5);
+    line.erase(0,line.find_first_not_of(" \t"));
+    line.erase(line.find_last_not_of(" \t\r")+1);
+    if (line.empty()) return;
+    if (line == "[DONE]") { finished = true; return; }
+    try {
+      Json::Value event;
+      std::string errs;
+      std::unique_ptr<Json::CharReader> reader(Json::CharReaderBuilder().newCharReader());
+      if (!reader->parse(line.data(), line.data()+line.size(), &event, &errs) || !event.isObject()) {
+        error = "AI 流式响应格式异常";
+        return;
+      }
+      if (!event["error"].isNull()) {
+        error = hasImages ? imageError(event["error"]) : "AI 服务返回错误，请稍后重试。";
+        return;
+      }
+      const auto& choices = event["choices"];
+      if (!choices.isArray() || choices.empty()) return;
+      const auto& choice = choices[0];
+      const auto& text = choice["delta"]["content"];
+      if (text.isString() && !text.asString().empty()) {
+        auto part = text.asString();
+        answer += part;
+        delta(part);
+      }
+      const auto& reason = choice["finish_reason"];
+      if (reason.isString() && !reason.asString().empty()) {
+        finished = true;
+        limited = reason.asString() == "length";
+      }
+    } catch (...) { error = "AI 流式响应处理失败"; }
+  };
 
   char buf[8192];
   for (;;) {
@@ -515,6 +556,13 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
     if (n > 0) {
       response.append(buf, static_cast<std::size_t>(n));
       if (response.size() > kMaxOutput) { overLimit = true; break; }
+      if (delta) {
+        for (; scan < response.size(); ++scan) {
+          if (response[scan] != '\n') continue;
+          consume(response.substr(start, scan-start));
+          start = scan+1;
+        }
+      }
       continue;
     }
     if (n == 0) break;            // EOF
@@ -539,6 +587,14 @@ std::pair<bool, std::string> callProvider(const Config& cfg,
 
   if (WIFEXITED(status)) {
     int code = WEXITSTATUS(status);
+    if (code == 0 && delta && start < response.size()) consume(response.substr(start));
+    if (code == 0 && sse) {
+      if (!error.empty()) return {false, error};
+      if (!finished) return {false, "AI 回复中断，请重新提问"};
+      if (answer.empty()) return {false, "AI 未返回有效内容，请稍后重试。"};
+      if (limited) answer += "\n\n（回复因长度限制被截断）";
+      return {true, std::move(answer)};
+    }
     if (code == 0) return parseResponse(response,hasImages);
     if (code == 28) return {false, "AI 请求超时，请稍后重试。"};
     return {false, "AI 服务暂时不可用，请稍后重试。"};
@@ -552,6 +608,7 @@ struct Job {
   Config config;
   std::vector<Message> messages;
   std::function<void(bool, std::string)> done;
+  Delta delta{};
 };
 
 class Engine {
@@ -598,7 +655,7 @@ class Engine {
 
       std::pair<bool, std::string> result;
       try {
-        result = callProvider(job.config, job.messages);
+        result = callProvider(job.config, job.messages, job.delta);
       } catch (...) {
         result = {false, "AI 服务异常，请稍后重试。"};
       }
@@ -665,7 +722,8 @@ bool submitConfigured(Config config, std::string prompt, std::string text,
 }
 
 bool submitMessages(std::vector<Message> messages,
-                    std::function<void(bool, std::string)> done) {
+                    std::function<void(bool, std::string)> done,
+                    Delta delta) {
   if (!done) return false;
   if (!ready()) return false;
 
@@ -677,12 +735,13 @@ bool submitMessages(std::vector<Message> messages,
   cfg.model = (model && *model) ? model : "deepseek-flash";
   cfg.effort = "default";
 
-  Job job{std::move(cfg), std::move(messages), std::move(done)};
+  Job job{std::move(cfg), std::move(messages), std::move(done), std::move(delta)};
   return engine().push(std::move(job));
 }
 
 bool submitConfiguredMessages(Config config, std::vector<Message> messages,
-                              std::function<void(bool, std::string)> done) {
+                              std::function<void(bool, std::string)> done,
+                              Delta delta) {
   if (!done) return false;
   if (config.key.empty()) return false;
   if (!safeHeaderValue(config.key)) return false;
@@ -690,7 +749,7 @@ bool submitConfiguredMessages(Config config, std::vector<Message> messages,
   else if (!endpointFor(config.provider)) return false;
   if (!curlAvailable()) return false;
 
-  Job job{std::move(config), std::move(messages), std::move(done)};
+  Job job{std::move(config), std::move(messages), std::move(done), std::move(delta)};
   return engine().push(std::move(job));
 }
 

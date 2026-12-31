@@ -27,6 +27,23 @@ Item {
             live.selectSession("group_9")
             live.applyBots("group_9",[{bid:"4",name:"Deep seek PRO"}])
         }
+        function test_stream(){
+            live.sendMessage("问题","")
+            wire.reply("askBot",String(wire.seq),{message:{mid:"42"}})
+            let frame={type:"botDelta",gid:"9",bid:"4",questionMid:"42",text:"你好"}
+            wire.frame(frame)
+            tryVerify(()=>live.activeStreams.length===1)
+            compare(live.activeStreams[0].text,"你好")
+            live.selectSession("group_10")
+            wire.frame(Object.assign({},frame,{text:"世界"}))
+            compare(live.activeStreams.length,0)
+            live.selectSession("group_9")
+            compare(live.activeStreams[0].text,"你好世界")
+            wire.frame({type:"message",message:{from:"-4",name:"Deep seek PRO",mid:"43",questionMid:"42",text:"你好世界",kind:"group",target:"9",ts:45}})
+            compare(live.activeMessages.length,1)
+            compare(live.activeStreams.length,0)
+            verify(!live.aiThinking)
+        }
         function test_switch(){
             live.sendMessage("问题","")
             let ask=String(wire.seq)

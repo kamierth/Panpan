@@ -264,6 +264,7 @@ struct Task {
     Json::Value req;
 
     // BotReply 字段（AI 回调回到工作线程后使用）：
+    std::function<void()> cancelStream;
     std::string botUid;   // 提问发起方 uid
     bool botOk = false;   // AI 是否成功
     std::string answer;   // 成功为回答/摘要文本，失败为中文安全提示
@@ -753,7 +754,19 @@ private:
         auto conn = t.conn;
         const std::string id = t.id;
         const Json::Value req = t.req;
-        auto callback = [this, conn, id, uid, req](
+        auto push = [this, recipients, gid, bid, questionMid](const std::string& part) {
+            Json::Value ev;
+            ev["type"] = part.empty() ? "botStreamEnd" : "botDelta";
+            ev["gid"] = std::to_string(gid);
+            ev["bid"] = std::to_string(bid);
+            ev["questionMid"] = std::to_string(questionMid);
+            ev["text"] = part;
+            const auto payload = jsonStr(ev);
+            for (auto& c : online.collect(recipients))
+                if (c && c->connected()) c->send(payload);
+        };
+        auto cancel = [push] { push(""); };
+        auto callback = [this, conn, id, uid, req, questionMid, cancel](
             bool ok, std::string answer) {
             // 在 ai 后台线程触发：仅投递任务，不访问 sqlite3*；由工作线程串行处理。
             Task bt;
@@ -761,16 +774,20 @@ private:
             bt.conn = conn;
             bt.id = id;
             bt.req = req;
+            bt.req["questionMid"] = std::to_string(questionMid);
+            bt.cancelStream = cancel;
             bt.botUid = uid;
             bt.botOk = ok;
             bt.answer = std::move(answer);
-            if (!queue.tryPush(std::move(bt)))
+            if (!queue.tryPush(std::move(bt))) {
+                cancel();
                 sendError(conn, id, "askBot", "服务器繁忙，请稍后重试");
+            }
         };
         bool accepted = cid.empty()
-                            ? ai::submitMessages(std::move(messages), callback)
+                            ? ai::submitMessages(std::move(messages), callback, push)
                             : ai::submitConfiguredMessages(
-                                  std::move(config), std::move(messages), callback);
+                                  std::move(config), std::move(messages), callback, push);
         if (!accepted)
             sendError(conn, t.id, "askBot", "AI 服务不可用或繁忙，请稍后重试");
     }
@@ -778,6 +795,7 @@ private:
     // 工作线程处理 AI 回答：成功调 botReply 写入并广播；失败向发起方返回 error。
     void processBotReply(const Task& t) {
         if (!t.botOk) {
+            t.cancelStream();
             sendError(t.conn, t.id, "askBot",
                       t.answer.empty() ? "AI 服务暂时不可用，请稍后重试" : t.answer);
             return;
@@ -785,11 +803,14 @@ private:
         try {
             std::vector<std::string> recipients;
             Json::Value msg = relay::botReply(db, t.botUid, t.req, t.answer, recipients);
+            msg["message"]["questionMid"] = t.req["questionMid"];
             broadcast(msg["message"], recipients);
             maybeAutoCompact(t.req);
         } catch (const std::invalid_argument& e) {
+            t.cancelStream();
             sendError(t.conn, t.id, "askBot", e.what());
         } catch (...) {
+            t.cancelStream();
             sendError(t.conn, t.id, "askBot", "服务器内部错误");
         }
     }

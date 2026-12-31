@@ -36,11 +36,12 @@ Item {
 
     property string currentSelection: ""
 
-    readonly property bool markdown: isAI && !attachment
+    property bool streaming: false
+    readonly property bool markdown: isAI && !attachment && !streaming
     readonly property var parts: markdown ? Markdown.blocks(rawText) : segments
     readonly property bool hasCodeSegment: parts?.some(part=>part.type==="code") || false
     readonly property int maxBubbleWidth: Math.max(100,Math.min(root.width-84,
-        markdown || hasCodeSegment ? Math.min(640,root.width*0.82) : Math.min(520,root.width*0.68)))
+        isAI || hasCodeSegment ? Math.min(640,root.width*0.82) : Math.min(520,root.width*0.68)))
 
     // Measure natural single-line width for crisp shrink-wrapping
     TextMetrics {
