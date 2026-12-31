@@ -49,7 +49,7 @@ LD_PRELOAD=/usr/lib/x86_64-linux-gnu/libsqlcipher.so python3 secure_setup.py
 cp ~/.config/panpan/panpan-ca.crt build/desktop-v4/
 ```
 
-此后运行 `bash run.sh`，默认在 `~/panpan-build` 构建。客户端使用 `wss://127.0.0.1:8090/v2/ws`。客户端目录只需要 CA 公共证书，请勿复制私钥。服务证书有效期一年，到期前需更新证书和客户端信任文件。普通聊天无需模型密钥。默认 DeepSeek 可设置环境变量 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
+Windows PowerShell 下运行 `.\start-panpan.ps1`，会将 Windows 中的 DeepSeek 环境变量传给本次 WSL 服务。若已在 Linux 内配置环境变量，可运行 `bash run.sh`，默认在 `~/panpan-build` 构建。客户端使用 `wss://127.0.0.1:8090/v2/ws`。客户端目录只需要 CA 公共证书，请勿复制私钥。服务证书有效期一年，到期前需更新证书和客户端信任文件。普通聊天无需模型密钥。默认 DeepSeek 可设置环境变量 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
 
 ### 数据安全与备份
 
