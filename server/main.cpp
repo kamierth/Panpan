@@ -2,6 +2,8 @@
 #include "security.h"
 #include "ai_http.hpp"
 #include <cstdlib>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <iostream>
 #include <string>
 
@@ -19,6 +21,12 @@ int main(int argc, char** argv) {
     std::cout << "Panpan server listening on 127.0.0.1:" << port <<
                  " (websocket /v2/ws)"
               << std::endl;
+    // ACKs and live pushes often arrive as adjacent small TLS records.
+    drogon::app().setAfterAcceptSockOptCallback([](int fd) {
+        const int enabled = 1;
+        if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &enabled, sizeof(enabled)) != 0)
+            std::cerr << "TCP_NODELAY unavailable" << std::endl;
+    });
     if (testing) drogon::app().addListener("127.0.0.1", port);
     else drogon::app().addListener("127.0.0.1", port, true,
         security::path("server.crt"), security::path("server.key"));

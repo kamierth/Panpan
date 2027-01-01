@@ -18,6 +18,8 @@ namespace relay {
 
 // 建表与索引（幂等）：files、file_parts。应在 initChat 之后调用；顺带清理过期在途文件。
 void initFiles(sqlite3* db);
+// Binary readFile success: one byte of id length, UTF-8 id, raw file block.
+std::string fileBlockFrame(const std::string& id, const Json::Value& data);
 
 // 处理文件类请求（beginFile/partFile/finishFile/readFile），返回成功响应的 data 对象。
 //   - uid：已认证的当前用户（十进制字符串）；

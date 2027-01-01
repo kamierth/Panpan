@@ -565,6 +565,11 @@ Json::Value opRead(sqlite3* db, const std::string& uid, const Json::Value& req) 
 
 }  // namespace
 
+std::string fileBlockFrame(const std::string& id, const Json::Value& data) {
+  if (id.empty() || id.size()>64) throw std::invalid_argument("无效请求编号");
+  return std::string(1,static_cast<char>(id.size())) + id + base64Decode(data["chunk"].asString());
+}
+
 void initFiles(sqlite3* db) {
   const char* sqls[] = {
       "CREATE TABLE IF NOT EXISTS files ("

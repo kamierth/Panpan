@@ -1,4 +1,6 @@
+#include "cloudroute.h"
 #include "bridge.h"
+#include <algorithm>
 
 #include <QWebSocket>
 #include <QNetworkRequest>
@@ -98,6 +100,16 @@ void Bridge::open()
     connect(m_socket, &QWebSocket::connected, this, &Bridge::onConnected);
     connect(m_socket, &QWebSocket::disconnected, this, &Bridge::onDisconnected);
     connect(m_socket, &QWebSocket::textMessageReceived, this, &Bridge::onTextMessageReceived);
+    connect(m_socket, &QWebSocket::binaryMessageReceived, this, [this](const QByteArray &frame) {
+        if (frame.isEmpty()) return;
+        const int n = quint8(frame[0]);
+        if (n < 1 || n > 64 || frame.size() <= n + 1) return;
+        const auto id = QString::fromUtf8(frame.constData()+1,n);
+        const auto job = m_jobs.value(id);
+        if (!job || job->jobType == FileJobKind::Upload || !job->inFlight.contains(id)) return;
+        m_jobs.remove(id);
+        handleFileResponse(job, {{"type","ok"},{"op","readFile"},{"id",id}},frame.mid(n+1));
+    });
     connect(m_socket, &QWebSocket::errorOccurred, this, &Bridge::onSocketError);
 
     emit progress(QStringLiteral("正在连接服务器…"));
@@ -105,7 +117,13 @@ void Bridge::open()
         if (socket->state()!=QAbstractSocket::ConnectedState)
             socket->abort();
     });
-    if (cloud) m_socket->setProxy(QNetworkProxy::NoProxy);
+    if (cloud) {
+        m_socket->setProxy(QNetworkProxy::NoProxy);
+#ifdef Q_OS_WIN
+        if (!usePhysicalRoute(m_socket, request.url()))
+            emit problem(QStringLiteral("未找到直连网卡，使用系统路由"));
+#endif
+    }
     m_socket->open(request);
 }
 
@@ -130,6 +148,7 @@ void Bridge::onConnected()
     auto *deadline = new QTimer(socket);
     deadline->setSingleShot(true);
     connect(socket, &QWebSocket::pong, deadline, &QTimer::stop);
+    connect(socket, &QWebSocket::binaryMessageReceived, deadline, &QTimer::stop);
     connect(socket, &QWebSocket::textMessageReceived, deadline, &QTimer::stop);
     connect(heartbeat, &QTimer::timeout, socket, [socket,deadline] {
         if (!deadline->isActive() && socket->state()==QAbstractSocket::ConnectedState) {
@@ -291,7 +310,7 @@ void Bridge::sendPart(const QSharedPointer<FileJob> &job)
     params.insert(QStringLiteral("index"), job->nextIndex);
     params.insert(QStringLiteral("chunk"), QString::fromLatin1(raw.toBase64()));
 
-    sendFileRequest(QStringLiteral("partFile"), params, job);
+    job->inFlight.insert(sendFileRequest(QStringLiteral("partFile"), params, job), job->nextIndex);
     emit progress(QStringLiteral("已发送 %1 / %2 字节").arg(start + raw.size()).arg(job->total));
     ++job->nextIndex;
 }
@@ -322,7 +341,7 @@ void Bridge::download(QVariantMap file, QUrl dest)
     job->destPath = path;
 
     emit progress(QStringLiteral("开始下载 %1").arg(file.value(QStringLiteral("name")).toString()));
-    requestNextBlock(job);
+    fillWindow(job);
 }
 
 QString Bridge::thumbnail(QVariantMap file)
@@ -336,7 +355,7 @@ QString Bridge::thumbnail(QVariantMap file)
     job->jobType = FileJobKind::Thumbnail;
     job->fid = fid;
     job->expected = file.value("size").toLongLong();
-    requestNextBlock(job);
+    fillWindow(job);
     return {};
 }
 
@@ -358,7 +377,24 @@ void Bridge::preview(QVariantMap file)
     job->nextIndex = 0;
 
     emit progress(QStringLiteral("正在预览…"));
-    requestNextBlock(job);
+    fillWindow(job);
+}
+
+// A bounded window hides network RTT without queueing the whole file.
+// Uploads are still submitted in order. A missing size requires serial reads.
+void Bridge::fillWindow(const QSharedPointer<FileJob> &job)
+{
+    const bool upload = job->jobType == FileJobKind::Upload;
+    const auto size = upload ? job->total : job->expected;
+    if (size <= 0) {
+        requestNextBlock(job);
+        return;
+    }
+    const int window = job->jobType == FileJobKind::Thumbnail ? 3 : 8;
+    while (job->inFlight.size() < window && qint64(job->nextIndex) * kPartBytes < size) {
+        if (upload) sendPart(job);
+        else requestNextBlock(job);
+    }
 }
 
 void Bridge::requestNextBlock(const QSharedPointer<FileJob> &job)
@@ -366,22 +402,30 @@ void Bridge::requestNextBlock(const QSharedPointer<FileJob> &job)
     QJsonObject params;
     params.insert(QStringLiteral("fid"), job->fid);
     params.insert(QStringLiteral("index"), job->nextIndex);
+    params.insert(QStringLiteral("binary"), true);
     ++job->nextIndex;
 
-    sendFileRequest(QStringLiteral("readFile"), params, job);
+    job->inFlight.insert(sendFileRequest(QStringLiteral("readFile"), params, job), job->nextIndex - 1);
 }
 
-void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVariantMap &msg)
+void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVariantMap &msg, QByteArray block)
 {
-    const QString type = msg.value(QStringLiteral("type")).toString();
-    if (type == QLatin1String("error")) {
+    const int index = job->inFlight.take(msg.value("id").toString());
+    auto fail = [&](const QString &reason) {
+        for (auto id = job->inFlight.cbegin(); id != job->inFlight.cend(); ++id)
+            m_jobs.remove(id.key());
+        job->inFlight.clear();
         if (job->jobType == FileJobKind::Thumbnail) {
             emit thumbnailReady(job->fid, {});
             return;
         }
         if (!job->nonce.isEmpty())
             emit frame(QVariantMap{{"type","uploadAck"},{"id",job->nonce},{"ok",false}});
-        emit problem(msg.value(QStringLiteral("message")).toString());
+        emit problem(reason);
+    };
+    const QString type = msg.value("type").toString();
+    if (type == "error") {
+        fail(msg.value("message").toString());
         return;
     }
     if (type != QLatin1String("ok"))
@@ -402,11 +446,10 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
                 emit frame(QVariantMap{{"type","uploadAck"},{"id",job->nonce},{"ok",true},{"fid",job->fid}});
                 return;
             }
-            sendPart(job);
+            fillWindow(job);
         } else if (op == QLatin1String("partFile")) {
-            if (static_cast<qint64>(job->nextIndex) * kPartBytes < job->total)
-                sendPart(job);
-            else {
+            fillWindow(job);
+            if (job->inFlight.isEmpty()) {
                 QJsonObject params;
                 params.insert(QStringLiteral("fid"), job->fid);
                 if (!job->nonce.isEmpty()) params.insert(QStringLiteral("clientNonce"), job->nonce);
@@ -426,31 +469,25 @@ void Bridge::handleFileResponse(const QSharedPointer<FileJob> &job, const QVaria
 
     // Download / Preview
     if (op == QLatin1String("readFile")) {
-        const QByteArray chunk = QByteArray::fromBase64(
-            data.value(QStringLiteral("chunk")).toString().toLatin1());
-        if (chunk.isEmpty()) {
-            finishDownload(job);
+        if (block.isEmpty()) // Compatibility with JSON-only servers.
+            block = QByteArray::fromBase64(data.value("chunk").toString().toLatin1(),
+                                           QByteArray::AbortOnBase64DecodingErrors);
+        const qint64 offset = qint64(index) * kPartBytes;
+        const auto len = block.size();
+        if (!len || len > kPartBytes || offset + len > kMaxFileSize ||
+            (job->expected > 0 && len != qMin<qint64>(kPartBytes, job->expected - offset))) {
+            fail(QStringLiteral("文件分块长度或编码无效"));
             return;
         }
-
-        job->acc.append(chunk);
-        const qint64 got = job->acc.size();
-        if (job->jobType == FileJobKind::Thumbnail) {
-            if (got > kMaxFileSize) { emit thumbnailReady(job->fid, {}); return; }
-        } else if (job->expected > 0)
-            emit progress(QStringLiteral("已接收 %1 / %2 字节").arg(got).arg(job->expected));
+        if (job->acc.size() < offset + len) job->acc.resize(offset + len);
+        std::copy_n(block.constData(), len, job->acc.data() + offset);
+        job->received += len;
+        if (job->jobType != FileJobKind::Thumbnail)
+            emit progress(QStringLiteral("已接收 %1 字节").arg(job->received));
+        if (job->received == job->expected || (job->expected <= 0 && len < kPartBytes))
+            finishDownload(job);
         else
-            emit progress(QStringLiteral("已接收 %1 字节").arg(got));
-
-        if (job->expected > 0 && got >= job->expected) {
-            finishDownload(job);
-            return;
-        }
-        if (job->expected <= 0 && chunk.size() < kPartBytes) {
-            finishDownload(job); // 末块可短，视为结束
-            return;
-        }
-        requestNextBlock(job);
+            fillWindow(job);
     }
 }
 

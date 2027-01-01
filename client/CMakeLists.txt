@@ -69,7 +69,7 @@ target_link_libraries(RelayChat PRIVATE
 if(WIN32)
     target_sources(RelayChat PRIVATE appicon.rc)
     set_source_files_properties(appicon.rc PROPERTIES OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/qml/assets/brand/RelayChat.ico")
-    target_link_libraries(RelayChat PRIVATE dwmapi)
+    target_link_libraries(RelayChat PRIVATE dwmapi iphlpapi ws2_32)
 endif()
 
 set_target_properties(RelayChat PROPERTIES

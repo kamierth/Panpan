@@ -40,7 +40,7 @@ public:
     // 发送账号协议请求 {id,op,...args}，id 自动递增并返回；响应经 frame 信号传出。
     Q_INVOKABLE QString request(QString op, QVariantMap args);
 
-    // 文件协议：上传/下载均逐块确认（每块原始 24576 字节，base64 传输）。
+    // 文件协议：有界并行分块，每块原始 24576 字节，上传 Base64，下载优先二进制。
     Q_INVOKABLE bool upload(QUrl url, QString kind, QString target, bool image, QString nonce = QString());
     Q_INVOKABLE void download(QVariantMap file, QUrl dest);
 
@@ -84,6 +84,8 @@ private:
         QByteArray data;      // 待上传完整内容（≤8 MiB）
         qint64 total = 0;
         int nextIndex = 0;    // 下一块序号（上传为待发送序号，下载为待请求序号）
+        QHash<QString,int> inFlight;
+        qint64 received = 0;
         QString nonce;
         QString fid;
 
@@ -98,7 +100,8 @@ private:
     QString sendFileRequest(const QString &op, const QJsonObject &params,
                             const QSharedPointer<FileJob> &job);
     void routeFrame(const QVariantMap &msg);
-    void handleFileResponse(const QSharedPointer<FileJob> &job, const QVariantMap &msg);
+    void handleFileResponse(const QSharedPointer<FileJob> &job, const QVariantMap &msg, QByteArray block = {});
+    void fillWindow(const QSharedPointer<FileJob> &job);
     void sendPart(const QSharedPointer<FileJob> &job);
     void requestNextBlock(const QSharedPointer<FileJob> &job);
     void finishDownload(const QSharedPointer<FileJob> &job);

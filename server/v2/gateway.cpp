@@ -745,6 +745,10 @@ private:
                 for (auto& c : online.collect(groupRecipients))
                     if (c && c != t.conn && c->connected()) c->send(payload);
             }
+            if (op=="readFile" && t.req["binary"].isBool() && t.req["binary"].asBool()) {
+                t.conn->send(relay::fileBlockFrame(t.id,data), drogon::WebSocketMessageType::Binary);
+                return;
+            }
             sendOk(t.conn, t.id, op, data);
 
             if (!notice.isNull())

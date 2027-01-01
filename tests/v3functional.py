@@ -159,6 +159,10 @@ async def test_file_group(url):
         raw = sample_bytes(CHUNK_RAW + 7)
         fid, finish = await upload_file(a, kind="group", target=gid, name="g.png",
                                         raw=raw, image=True)
+        await c.expect_error("readFile", fid=fid, index=0, binary=True)
+        blocks = await asyncio.gather(*(b.call("readFile", fid=fid, index=i, binary=True)
+                                        for i in range(2)))
+        check(b"".join(block["block"] for block in blocks) == raw, "二进制分块拼接和尾块校验")
         msg = finish["message"]
         check(msg["kind"] == "group" and msg["target"] == gid, "群文件消息 kind/target 正确")
         check(msg["from"] == ua["uid"], "群文件 from 为上传者")

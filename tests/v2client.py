@@ -100,7 +100,12 @@ class V2Client:
         try:
             async for raw in self.ws:
                 try:
-                    frame = json.loads(raw)
+                    if isinstance(raw,bytes):
+                        n = raw[0]
+                        assert 1 <= n <= 64 and n+1 < len(raw)
+                        frame = dict(id=raw[1:1+n].decode(),type="ok",op="readFile",data={"block":raw[1+n:]})
+                    else:
+                        frame = json.loads(raw)
                 except (json.JSONDecodeError, TypeError):
                     frame = {"type": "_bad_json"}
                 if frame.get("type") in ("ok", "error"):
