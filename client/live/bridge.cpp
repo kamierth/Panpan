@@ -1,6 +1,8 @@
 #include "bridge.h"
 
 #include <QWebSocket>
+#include <QNetworkRequest>
+#include <QNetworkProxy>
 #include <QAbstractSocket>
 #include <QWebSocketProtocol>
 #include <QJsonDocument>
@@ -63,7 +65,27 @@ void Bridge::open()
     cleanupSocket();
     m_manualClose = false;
 
-    QFile ca(QCoreApplication::applicationDirPath() + "/panpan-ca.crt");
+    const bool cloud = QCoreApplication::arguments().contains("--cloud");
+    const auto dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + "/PanpanCloud/";
+    QNetworkRequest request{QUrl(kServerUrl)};
+    if (cloud) {
+        QFile endpoint(dir + "endpoint");
+        QFile access(dir + "access");
+        if (!endpoint.open(QIODevice::ReadOnly) || !access.open(QIODevice::ReadOnly)) {
+            emit problem(QStringLiteral("缺少云端测试配置"));
+            return;
+        }
+        const QUrl url(QString::fromUtf8(endpoint.readAll().trimmed()), QUrl::StrictMode);
+        const auto token = access.readAll().trimmed();
+        if (!url.isValid() || url.scheme()!="wss" || url.host().isEmpty() ||
+            token.size()!=64 || QByteArray::fromHex(token).toHex()!=token) {
+            emit problem(QStringLiteral("云端测试配置无效"));
+            return;
+        }
+        request.setUrl(url);
+        request.setRawHeader("X-Panpan-Access",token);
+    }
+    QFile ca(cloud ? dir + "panpan-ca.crt" : QCoreApplication::applicationDirPath() + "/panpan-ca.crt");
     if (!ca.open(QIODevice::ReadOnly)) {
         emit problem(QStringLiteral("缺少 Panpan 服务端证书 panpan-ca.crt"));
         return;
@@ -83,7 +105,8 @@ void Bridge::open()
         if (socket->state()!=QAbstractSocket::ConnectedState)
             socket->abort();
     });
-    m_socket->open(QUrl(kServerUrl));
+    if (cloud) m_socket->setProxy(QNetworkProxy::NoProxy);
+    m_socket->open(request);
 }
 
 void Bridge::close()

@@ -13,7 +13,7 @@ ApplicationWindow {
     height: 700
     minimumWidth: 620
     minimumHeight: 500
-    title: "Panpan"
+    title: Qt.application.arguments.indexOf("--cloud") >= 0 ? "Panpan · 云端测试" : "Panpan"
     flags: Qt.Window | Qt.FramelessWindowHint
     color: "transparent"
 

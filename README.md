@@ -57,6 +57,18 @@ cp ~/.config/panpan/panpan-ca.crt build/desktop-v4/
 
 Windows PowerShell 下运行 `.\start-panpan.ps1`，会将 Windows 中的 DeepSeek 环境变量传给本次 WSL 服务。若已在 Linux 内配置环境变量，可运行 `bash run.sh`，默认在 `~/panpan-build` 构建。客户端使用 `wss://127.0.0.1:8090/v2/ws`。客户端目录只需要 CA 公共证书，请勿复制私钥。服务证书有效期一年，到期前需更新证书和客户端信任文件。普通聊天无需模型密钥。默认 DeepSeek 可设置环境变量 `DEEPSEEK_API_KEY` 和 `DEEPSEEK_MODEL`。
 
+### 可选的云端测试连接
+
+默认启动连接本机。运行 `Panpan.exe --cloud` 时，客户端从 Windows 的 `%LOCALAPPDATA%\PanpanCloud` 读取三个独立文件，窗口标题显示“云端测试”。两套服务的账号、消息和模型配置互相独立。
+
+| 文件 | 内容 |
+| --- | --- |
+| endpoint | 一行 WSS 地址，包含路径 `/v2/ws` |
+| panpan-ca.crt | 签发云端证书的 CA 公共证书，服务证书须匹配地址 |
+| access | 测试入口凭据，64 位小写十六进制字符串。仅分发给授权测试人员 |
+
+云端入口应在反向代理校验 `X-Panpan-Access`，移除此请求头后转发至本机服务。此凭据不代替账号登录。请勿把凭据、服务端私钥或模型密钥打包进客户端或提交仓库。
+
 ### 数据安全与备份
 
 正式服务使用 SQLCipher 加密 `~/.local/share/panpan/chat.db` 和 `api.db`，两库密钥分别位于 `~/.config/panpan/chat.key` 和 `api.key`。请停服备份整个数据目录，另行安全保管密钥。丢失密钥无法解密。迁移不会删除原明文库，需妥善保管旧副本。服务端在运行时可解密数据，拥有服务账号权限的人也可读取密钥。测试模式仅供隔离数据使用，使用明文 WS 和临时测试库。

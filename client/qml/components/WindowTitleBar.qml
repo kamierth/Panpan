@@ -50,7 +50,7 @@ Rectangle {
         }
 
         Text {
-            text: "Panpan"
+            text: Qt.application.arguments.indexOf("--cloud") >= 0 ? "Panpan · 云端测试" : "Panpan"
             color: Theme.textPrimary
             font.family: Theme.fontUI
             font.pixelSize: 12

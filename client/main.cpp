@@ -42,6 +42,7 @@ int main(int argc, char *argv[])
                                   QStringLiteral("dir"));
     parser.addOption(captureOpt);
     parser.addOption(QCommandLineOption("demo","Offline preview"));
+    parser.addOption(QCommandLineOption("cloud","Use the configured cloud test server"));
     parser.process(app);
 
     MockChatBackend mockBackend;
